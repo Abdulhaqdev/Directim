@@ -15,6 +15,7 @@ from urllib.parse import quote, urlparse
 import yaml
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import catalog, scraper
@@ -105,6 +106,9 @@ agent.on_main_chat = lambda chat_id: setattr(env, "telegram_chat_id", chat_id)
 if env.telegram_chat_id and db.kv_get(f"tg_migrate:{env.telegram_chat_id}"):
     tg.migrations[env.telegram_chat_id] = db.kv_get(f"tg_migrate:{env.telegram_chat_id}")
 templates = Jinja2Templates(directory=str(ROOT / "app" / "templates"))
+# CSS/JS o'zgarganda brauzer eski nusxani ko'rsatmasligi uchun: fayl o'zgargan vaqti havolaga qo'shiladi
+STATIC_DIR = ROOT / "app" / "static"
+templates.env.globals["asset_v"] = max((int(p.stat().st_mtime) for p in STATIC_DIR.glob("app.*")), default=0)
 
 
 def apply_runtime_config() -> None:
@@ -200,6 +204,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Sotuv agenti", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _PUBLIC_PATHS = ("/webhook", "/telegram/webhook", "/health")
 
@@ -413,7 +418,7 @@ async def connections_save(request: Request, _: str = Depends(admin)):
             db.kv_set("tg_bot_username", me["username"])
             note += f" Bot: @{me['username']}."
         else:
-            note += " ⚠️ Bot token noto'g'ri ko'rinadi."
+            note += " Bot token noto'g'ri ko'rinadi."
     if "telegram_bot_token" in changed or "public_url" in changed:
         if env.public_url and env.telegram_bot_token:
             res = await tg.set_webhook(f"{env.public_url}/telegram/webhook", env.telegram_webhook_secret)
@@ -474,7 +479,7 @@ async def connections_claude_test(_: str = Depends(admin)):
         r = await agent.ai.client.messages.create(model=agent.ai.model, max_tokens=50,
                                                   messages=[{"role": "user", "content": "Salom! Bir so'z bilan javob ber."}])
         text = next((b.text for b in r.content if b.type == "text"), "")
-        return back("/ulanishlar", ok=f"Claude ishlayapti ✓ ({agent.ai.model}): {text[:60]}")
+        return back("/ulanishlar", ok=f"Claude ishlayapti ({agent.ai.model}): {text[:60]}")
     except Exception as e:  # noqa: BLE001
         return back("/ulanishlar", xato=f"Claude ishlamadi: {str(e)[:250]}")
 
@@ -738,25 +743,25 @@ async def instagram_callback(code: str = "", state: str = "", error_description:
 
 SIMPLE_SETTINGS = [
     # (yo'l, turi, nomi, guruh)
-    ("agent.ism", "text", "Agent o'zini qanday tanishtiradi", "🤖 Agent"),
-    ("agent.uslub", "area", "Yozish uslubi", "🤖 Agent"),
-    ("direct.yoqilgan", "bool", "Direct xabarlarga javob beradi", "💬 Direct va sotuv"),
-    ("sotuv.narx_aytish", "bool", "Narxni aytadi", "💬 Direct va sotuv"),
-    ("sotuv.operatorga_uzatish", "bool", "Murakkab savolda operatorni chaqiradi", "💬 Direct va sotuv"),
-    ("agent.max_javoblar", "int", "Bitta dialogda ko'pi bilan nechta javob", "💬 Direct va sotuv"),
-    ("sotuv.lid_savollari", "lines", "Raqamdan keyin so'raladigan savollar (har qatorda bittadan)", "💬 Direct va sotuv"),
-    ("sotuv.raqam_tasdiq_matni", "area", "Raqam olinganda yuboriladigan matn", "💬 Direct va sotuv"),
-    ("komment.yoqilgan", "bool", "Kommentlarga javob beradi", "🗨️ Kommentlar"),
-    ("komment.directga_yozish", "bool", "Savol yozganga Direct'da yozadi", "🗨️ Kommentlar"),
-    ("komment.neytral_kommentga_javob", "bool", "«Mashallah», emojiga rahmat yozadi", "🗨️ Kommentlar"),
-    ("moderatsiya.yoqilgan", "bool", "Haqorat va spamni tozalaydi", "🗨️ Kommentlar"),
-    ("komment.cta_matni", "text", "Komment ostidagi yozuv", "🗨️ Kommentlar"),
-    ("eslatma.yoqilgan", "bool", "Jim qolgan mijozga eslatma yuboradi", "⏰ Eslatma va xotira"),
-    ("eslatma.kechikish_daqiqa", "int", "Eslatma necha daqiqadan keyin", "⏰ Eslatma va xotira"),
-    ("xotira.mijozga_darhol_yuborish", "bool", "Telegram'dagi javobingizni mijozga darhol yetkazadi", "⏰ Eslatma va xotira"),
-    ("operator_yozsa_ai_toxtash_soat", "int", "Siz qo'lda yozsangiz AI necha soat jim turadi", "⏰ Eslatma va xotira"),
-    ("test_rejimi.yoqilgan", "bool", "Test rejimi — faqat test akkauntlarga javob beradi", "🧪 Test rejimi"),
-    ("test_rejimi.usernamelar", "lines", "Test akkauntlar (har qatorda bitta username)", "🧪 Test rejimi"),
+    ("agent.ism", "text", "Agent o'zini qanday tanishtiradi", "Agent"),
+    ("agent.uslub", "area", "Yozish uslubi", "Agent"),
+    ("direct.yoqilgan", "bool", "Direct xabarlarga javob beradi", "Direct va sotuv"),
+    ("sotuv.narx_aytish", "bool", "Narxni aytadi", "Direct va sotuv"),
+    ("sotuv.operatorga_uzatish", "bool", "Murakkab savolda operatorni chaqiradi", "Direct va sotuv"),
+    ("agent.max_javoblar", "int", "Bitta dialogda ko'pi bilan nechta javob", "Direct va sotuv"),
+    ("sotuv.lid_savollari", "lines", "Raqamdan keyin so'raladigan savollar (har qatorda bittadan)", "Direct va sotuv"),
+    ("sotuv.raqam_tasdiq_matni", "area", "Raqam olinganda yuboriladigan matn", "Direct va sotuv"),
+    ("komment.yoqilgan", "bool", "Kommentlarga javob beradi", "Kommentlar"),
+    ("komment.directga_yozish", "bool", "Savol yozganga Direct'da yozadi", "Kommentlar"),
+    ("komment.neytral_kommentga_javob", "bool", "«Mashallah», emojiga rahmat yozadi", "Kommentlar"),
+    ("moderatsiya.yoqilgan", "bool", "Haqorat va spamni tozalaydi", "Kommentlar"),
+    ("komment.cta_matni", "text", "Komment ostidagi yozuv", "Kommentlar"),
+    ("eslatma.yoqilgan", "bool", "Jim qolgan mijozga eslatma yuboradi", "Eslatma va xotira"),
+    ("eslatma.kechikish_daqiqa", "int", "Eslatma necha daqiqadan keyin", "Eslatma va xotira"),
+    ("xotira.mijozga_darhol_yuborish", "bool", "Telegram'dagi javobingizni mijozga darhol yetkazadi", "Eslatma va xotira"),
+    ("operator_yozsa_ai_toxtash_soat", "int", "Siz qo'lda yozsangiz AI necha soat jim turadi", "Eslatma va xotira"),
+    ("test_rejimi.yoqilgan", "bool", "Test rejimi — faqat test akkauntlarga javob beradi", "Test rejimi"),
+    ("test_rejimi.usernamelar", "lines", "Test akkauntlar (har qatorda bitta username)", "Test rejimi"),
 ]
 
 

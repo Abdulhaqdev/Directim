@@ -1,58 +1,59 @@
-{% extends "base.html" %}{% from "_icons.html" import icon %}{% block body %}
-<div class="page-head">
-  <div><h1>Agentni sinash</h1><p>O'zingiz mijoz bo'lib yozing — agent qanday javob berishini ko'rasiz. Instagram'ga va Telegram'ga hech narsa yuborilmaydi.</p></div>
-  <form method="get" class="row"><select name="profil" onchange="this.form.submit()" style="min-width:220px">
+{% extends "base.html" %}{% from "_icons.html" import icon %}{% from "_ui.html" import avatar %}
+{% block title %}Agentni sinash{% endblock %}
+{% block body %}
+<header class="page-head">
+  <div><h1>Agentni sinash</h1><p>O'zingiz mijoz bo'lib yozing va agent qanday javob berishini ko'ring. Instagram va Telegram'ga hech narsa yuborilmaydi.</p></div>
+  <form method="get" class="row"><label class="sr-only" for="sim-prof">Profil</label><select id="sim-prof" class="auto" name="profil" onchange="this.form.submit()">
     {% for a in accounts %}{% if a.active %}<option value="{{ a.id }}" {{ 'selected' if a.id == prof.id }}>{{ a.name }}</option>{% endif %}{% endfor %}</select></form>
-</div>
-{% if not setup.claude %}<div class="alert warn">⚠️ <div>Claude kaliti kiritilmagan — agent javob yoza olmaydi. <a class="strong" href="/ulanishlar#claude">Ulanishlar → Claude</a></div></div>{% endif %}
-<div class="grid" style="grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);align-items:start">
-  <div class="card" style="margin:0">
+</header>
+{% if not setup.claude %}<div class="alert warn">{{ icon('alert') }}<div>Claude kaliti kiritilmagan, agent javob yoza olmaydi. <a class="strong" href="/ulanishlar#claude">Ulanishlar, Claude</a></div></div>{% endif %}
+<div class="split">
+  <section class="card" style="margin:0" aria-label="Sinov suhbati">
     <div class="card-head">
-      <div class="row"><div class="avatar sm g">{{ prof.account.name[:1] }}</div><div><div class="strong">{{ prof.account.name }}</div><div class="small muted">Direct · {{ products }} ta mahsulotni biladi</div></div></div>
-      <form method="post" action="/sinash/{{ prof.id }}/tozalash"><button class="btn sm ghost">Yangi suhbat</button></form>
+      <div class="row nowrap">{{ avatar(prof.account.name, 0, 'sm') }}<div><div class="strong">{{ prof.account.name }}</div><div class="small muted num">Direct, {{ products }} ta mahsulotni biladi</div></div></div>
+      <form method="post" action="/sinash/{{ prof.id }}/tozalash"><button class="btn sm ghost">{{ icon('refresh') }}Yangi suhbat</button></form>
     </div>
-    <div class="chat" id="chat">
+    <div class="chat" id="chat" data-chat aria-live="polite">
       {% for m in sim.chat %}
         <div class="bubble {{ m.role }}">{{ m.text }}</div>
-        {% for e in m.events or [] %}<div class="event"><div class="h">{{ e.title }}</div><div class="tgmsg">{{ e.html|replace('<b>','')|replace('</b>','')|striptags }}</div></div>{% endfor %}
+        {% for e in m.events or [] %}<div class="event"><div class="h">{{ icon('telegram') }}{{ e.title }}</div><div class="tgmsg">{{ e.html|replace('<b>','')|replace('</b>','')|striptags }}</div></div>{% endfor %}
       {% else %}
-        <div class="empty"><div class="big">💬</div>Mijoz sifatida yozib ko'ring. Masalan:
-          <div class="chips" style="justify-content:center;margin-top:12px">
+        <div class="empty" style="margin:auto"><span class="ic-tile lg">{{ icon('chat') }}</span><div class="empty-title">Mijoz sifatida yozib ko'ring</div><p>Pastdagi namunalardan birini tanlang yoki o'zingiz yozing.</p>
+          <div class="chips" style="justify-content:center;margin-top:10px">
             {% for q in ["Assalomu alaykum, narxi qancha?", "Dastavka bormi? Men Samarqanddanman", "Olmoqchiman, raqamim 90 123 45 67", "Operator bilan gaplashmoqchiman"] %}
-            <form method="post" action="/sinash/{{ prof.id }}/yozish"><input type="hidden" name="matn" value="{{ q }}"><button class="chip" style="cursor:pointer">{{ q }}</button></form>{% endfor %}
+            <form method="post" action="/sinash/{{ prof.id }}/yozish"><input type="hidden" name="matn" value="{{ q }}"><button class="chip">{{ q }}</button></form>{% endfor %}
           </div></div>
       {% endfor %}
       <div id="oxiri"></div>
     </div>
-    <form method="post" action="/sinash/{{ prof.id }}/yozish" class="row" style="margin-top:14px;flex-wrap:nowrap">
-      <input type="text" name="matn" placeholder="Mijoz nomidan yozing…" autofocus autocomplete="off">
-      <button class="btn">{{ icon('send') }}</button>
+    <form method="post" action="/sinash/{{ prof.id }}/yozish" class="composer">
+      <input type="text" name="matn" placeholder="Mijoz nomidan yozing…" aria-label="Mijoz xabari" autofocus autocomplete="off">
+      <button class="btn icon" aria-label="Yuborish">{{ icon('send') }}</button>
     </form>
-  </div>
-  <div class="stack">
-    <div class="card" style="margin:0">
-      <h2 style="margin-bottom:10px">Agent nimani tushundi</h2>
+  </section>
+  <div class="stack lg">
+    <section class="card" style="margin:0" aria-labelledby="und-h">
+      <h2 id="und-h" style="margin-bottom:12px">Agent nimani tushundi</h2>
       {% set last = (sim.chat|selectattr('role','equalto','assistant')|list|last) if sim.chat else None %}
       {% if last and last.info %}
-        {% for k, label in [('mahsulot','🛍 Qiziqish'),('telefon','📞 Telefon'),('viloyat','📍 Viloyat'),('kim_uchun','🎯 Kim uchun')] %}
-        <div class="list-row"><div class="small muted" style="width:110px">{{ label }}</div><div class="grow strong">{{ last.info[k] or '—' }}</div></div>{% endfor %}
-        <div class="small muted" style="margin-top:8px">📝 {{ last.info.xulosa }}</div>
-      {% else %}<div class="muted small">Birinchi xabardan keyin shu yerda agent ajratgan ma'lumotlar ko'rinadi.</div>{% endif %}
-    </div>
-    <div class="card" style="margin:0" id="komment">
-      <h2>Kommentni sinash</h2><div class="sub" style="margin-bottom:12px">Post ostiga yozilgan kommentga agent nima qiladi</div>
+        {% for k, label, ic in [('mahsulot','Qiziqish','bag'),('telefon','Telefon','phone'),('viloyat','Viloyat','pin'),('kim_uchun','Kim uchun','target')] %}
+        <div class="kv"><div class="k">{{ icon(ic) }}{{ label }}</div><div class="v">{{ last.info[k] or '—' }}</div></div>{% endfor %}
+        <div class="kv"><div class="k">{{ icon('note') }}Xulosa</div><div class="v" style="font-weight:400">{{ last.info.xulosa }}</div></div>
+      {% else %}<p class="muted small">Birinchi xabardan keyin shu yerda agent ajratgan ma'lumotlar ko'rinadi.</p>{% endif %}
+    </section>
+    <section class="card" style="margin:0" id="komment" aria-labelledby="cm-h">
+      <h2 id="cm-h">Kommentni sinash</h2><p class="sub" style="margin-bottom:14px">Post ostiga yozilgan kommentga agent nima qilishini ko'ring.</p>
       <form method="post" action="/sinash/{{ prof.id }}/komment" class="stack">
-        <input type="text" name="matn" placeholder="masalan: narxi qancha?" value="{{ comment.text or '' }}">
+        <input type="text" name="matn" aria-label="Komment matni" placeholder="Masalan: narxi qancha?" value="{{ comment.text or '' }}">
         <button class="btn ghost">Tekshirish</button>
       </form>
       {% if comment.category %}
-      <div style="margin-top:14px" class="stack">
+      <div style="margin-top:16px" class="stack">
         <div class="row"><span class="badge {{ 'danger' if comment.category in ['HAQORAT','SALBIY','SPAM'] else 'ok' }}">{{ comment.category }}</span><span class="small">{{ comment.action }}</span></div>
-        {% if comment.public %}<div><div class="lbl">Komment ostida:</div><div class="bubble assistant" style="max-width:100%;margin-top:6px">{{ comment.public }}</div></div>{% endif %}
-        {% if comment.dm %}<div><div class="lbl">Direct'ga:</div><div class="bubble assistant" style="max-width:100%;margin-top:6px">{{ comment.dm }}</div></div>{% endif %}
-      </div>{% elif comment.error %}<div class="alert err" style="margin-top:12px">{{ comment.error }}</div>{% endif %}
-    </div>
+        {% if comment.public %}<div><div class="lbl">Komment ostida</div><div class="bubble assistant" style="max-width:100%;margin-top:6px">{{ comment.public }}</div></div>{% endif %}
+        {% if comment.dm %}<div><div class="lbl">Direct'ga</div><div class="bubble assistant" style="max-width:100%;margin-top:6px">{{ comment.dm }}</div></div>{% endif %}
+      </div>{% elif comment.error %}<div class="alert err" style="margin:14px 0 0">{{ icon('alert') }}<div>{{ comment.error }}</div></div>{% endif %}
+    </section>
   </div>
 </div>
-<script>var c=document.getElementById('chat');if(c)c.scrollTop=c.scrollHeight;</script>
 {% endblock %}

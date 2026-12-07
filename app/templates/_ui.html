@@ -1,0 +1,33 @@
+{#- Qayta ishlatiladigan UI bo'laklari -#}
+{% from "_icons.html" import icon %}
+
+{#- Bosh harfli avatar. i — rang aylanishi uchun tartib raqami (0 dan) -#}
+{%- macro avatar(text, i=0, size='') -%}
+<span class="avatar a{{ (i % 4) + 1 }}{{ ' ' ~ size if size }}" aria-hidden="true">{{ ((text or '?')|string)[:1]|upper }}</span>
+{%- endmacro -%}
+
+{#- Bo'sh holat: ikonka, sarlavha, tushuntirish, ixtiyoriy tugma (caller bilan) -#}
+{%- macro empty(ic, title, text='') -%}
+<div class="empty">
+  <span class="ic-tile lg">{{ icon(ic) }}</span>
+  <div class="empty-title">{{ title }}</div>
+  {% if text %}<p>{{ text }}</p>{% endif %}
+  {% if caller %}<div class="empty-act">{{ caller() }}</div>{% endif %}
+</div>
+{%- endmacro -%}
+
+{#- Karta sarlavhasi: ikonka + nom + izoh; o'ng tomonda caller() -#}
+{%- macro card_title(ic, title, sub='') -%}
+<div class="ct">
+  {% if ic %}<span class="ic-tile">{{ icon(ic) }}</span>{% endif %}
+  <div><h2>{{ title }}</h2>{% if sub %}<p class="sub">{{ sub }}</p>{% endif %}</div>
+</div>
+{%- endmacro -%}
+
+{#- Nusxa olish tugmasi bilan qiymat -#}
+{%- macro copy_field(value, placeholder='') -%}
+<div class="copy">
+  <code>{{ value or placeholder }}</code>
+  {% if value %}<button type="button" class="btn sm ghost" data-copy="{{ value }}" aria-label="Nusxa olish">{{ icon('copy') }}<span>Nusxa olish</span></button>{% endif %}
+</div>
+{%- endmacro -%}
