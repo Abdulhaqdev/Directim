@@ -16,7 +16,8 @@
     <h1>Sotuv agenti</h1>
     <p class="lead">Instagram AI-sotuvchingiz paneliga kirish</p>
     {% if no_password %}<div class="auth-err" role="alert">{{ icon('alert') }}<div><code>.env</code> faylida <code>ADMIN_PASSWORD</code> yozilmagan. Avval parol qo'ying.</div></div>{% endif %}
-    {% if xato %}<div class="auth-err" role="alert">{{ icon('alert') }}<div>Parol noto'g'ri. Qayta urinib ko'ring.</div></div>{% endif %}
+    {% if blocked %}<div class="auth-err" role="alert">{{ icon('alert') }}<div>Juda ko'p noto'g'ri urinish. 10 daqiqadan keyin qayta kiring.</div></div>
+    {% elif xato %}<div class="auth-err" role="alert">{{ icon('alert') }}<div>Parol noto'g'ri. Qayta urinib ko'ring.</div></div>{% endif %}
     <div class="field">
       <label for="parol">Parol</label>
       <div class="pw">{{ icon('lock') }}<input id="parol" type="password" name="parol" autocomplete="current-password" autofocus required></div>

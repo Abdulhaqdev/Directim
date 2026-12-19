@@ -5,11 +5,13 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import secrets
-from contextlib import asynccontextmanager
-from datetime import timedelta, timezone
+import sqlite3
+import time
+from contextlib import asynccontextmanager, suppress
 from urllib.parse import quote, urlparse
 
 import yaml
@@ -18,11 +20,12 @@ from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import catalog, scraper
+from . import catalog, panel_view as view, scraper
 from .ai import AI
-from .db import DB, iso
+from .db import DB, conv_key, iso
 from . import instagram as iglib
 from .instagram import Instagram, verify_signature
+from .jobs import Job, run_job
 from .logic import Agent
 from .settings import CONFIG_DIR, ROOT, default_settings_yaml, env, validate_yaml_dict
 from . import telegram as tgfmt
@@ -50,7 +53,7 @@ env.public_url = (env.public_url or "").rstrip("/")
 
 tg = Telegram(env.telegram_bot_token, env.telegram_chat_id)
 tgfmt.PANEL_URL = env.public_url
-ai = AI(env.anthropic_api_key, env.claude_model, env.claude_effort) if env.anthropic_api_key else None
+ai = AI(env.anthropic_api_key, env.claude_model, env.claude_effort, env.claude_model_light) if env.anthropic_api_key else None
 
 
 _ig_clients: dict[tuple[str, str], Instagram] = {}
@@ -98,6 +101,9 @@ def _on_tg_migrate(old: str, new: str) -> None:
     """Telegram guruh supergroup'ga aylandi — yangi ID'ni saqlaymiz."""
     db.rename_tg_chat(old, new)
     db.kv_set(f"tg_migrate:{old}", new)
+    if env.telegram_chat_id == old:
+        env.telegram_chat_id = tg.default_chat_id = new
+        db.kv_set("cfg:telegram_chat_id", new)
     agent.reload()
 
 
@@ -114,46 +120,44 @@ templates.env.globals["asset_v"] = max((int(p.stat().st_mtime) for p in STATIC_D
 def apply_runtime_config() -> None:
     """Kalitlar o'zgarganda AI va Telegram klientlarini yangilaydi."""
     global ai
-    ai = AI(env.anthropic_api_key, env.claude_model, env.claude_effort) if env.anthropic_api_key else None
+    ai = AI(env.anthropic_api_key, env.claude_model, env.claude_effort, env.claude_model_light) if env.anthropic_api_key else None
     agent.ai = ai
+    agent.reset_ai_backoff()
     tg.bot_token = env.telegram_bot_token
     tg.default_chat_id = env.telegram_chat_id
     tgfmt.PANEL_URL = env.public_url
-TASHKENT = timezone(timedelta(hours=5))
+templates.env.filters.update(vaqt=view.local_time, qachon=view.ago, gacha=view.until, rang=view.color, qisqa=view.preview, toifa=view.category)
 
 
-def _local_time(value: str | None, fmt: str = "%d.%m %H:%M") -> str:
-    """UTC ISO vaqtni Toshkent vaqtiga o'giradi."""
-    from .db import parse_iso
-    dt = parse_iso(value)
-    return dt.astimezone(TASHKENT).strftime(fmt) if dt else ""
+async def _refresh_tokens() -> None:
+    if await agent.refresh_tokens():
+        agent.reload()
 
 
-templates.env.filters["vaqt"] = _local_time
+async def _sync_catalog() -> None:
+    url = db.kv_get("catalog_url", env.catalog_csv_url)
+    if url:
+        await catalog.sync_from_url(db, url)
 
 
-async def _background_loop() -> None:
-    tick = 0
-    while True:
-        try:
-            if tick % 360 == 0:
-                await agent.refresh_posts()
-            if tick % 1440 == 0:
-                if await agent.refresh_tokens():
-                    agent.reload()
-            catalog_url = db.kv_get("catalog_url", env.catalog_csv_url)
-            if catalog_url and tick % max(env.catalog_sync_minutes, 5) == 0:
-                await catalog.sync_from_url(db, catalog_url)
-            await agent.run_followups()
-            await agent.retry_unsent_leads()
-            await agent.send_due_reminders()
-            if tick % max(env.site_sync_hours * 60, 60) == 30:
-                for site in _sites():
-                    await _run_site_import(site["url"], site.get("category", ""), site.get("max", 300), site.get("mapping", ""))
-        except Exception:  # noqa: BLE001
-            log.exception("Fon vazifasida xato")
-        tick += 1
-        await asyncio.sleep(60)
+async def _sync_sites() -> None:
+    for site in _sites():
+        await _run_site_import(site["url"], site.get("category", ""), site.get("max", 300), site.get("mapping", ""))
+
+
+MINUTE, HOUR = 60, 3600
+JOBS = [
+    Job("postlar", 6 * HOUR, agent.refresh_posts),
+    Job("tokenlar", 24 * HOUR, _refresh_tokens),
+    Job("katalog", max(env.catalog_sync_minutes, 5) * MINUTE, _sync_catalog),
+    Job("saytlar", max(env.site_sync_hours, 1) * HOUR, _sync_sites, delay=30 * MINUTE),
+    Job("javobsiz dialoglar", MINUTE, agent.retry_replies, delay=10),
+    Job("javobsiz kommentlar", MINUTE, agent.retry_comments, delay=10),
+    Job("eslatmalar", MINUTE, agent.run_followups),
+    Job("yuborilmagan lidlar", MINUTE, agent.retry_unsent_leads),
+    Job("yuborilmagan xabarlar", MINUTE, agent.flush_outbox),
+    Job("keyinroq savollari", MINUTE, agent.send_due_reminders),
+]
 
 
 async def _telegram_poller() -> None:
@@ -196,11 +200,13 @@ async def lifespan(_: FastAPI):
     if status.get("holat") == "ishlayapti":  # server import paytida qayta ishga tushgan
         db.kv_set("import_status", json.dumps({**status, "holat": "to'xtadi"}, ensure_ascii=False))
     import os
-    tasks = [] if os.getenv("AGENT_NO_BACKGROUND") == "1" else [asyncio.create_task(_background_loop()),
-                                                                  asyncio.create_task(_telegram_poller())]
+    tasks = [] if os.getenv("AGENT_NO_BACKGROUND") == "1" else [asyncio.create_task(_telegram_poller()),
+                                                                  *(asyncio.create_task(run_job(job)) for job in JOBS)]
     yield
     for task in tasks:
         task.cancel()
+    with suppress(asyncio.TimeoutError):  # yozilayotgan javoblar yarmida uzilmasin
+        await asyncio.wait_for(agent.flush(), timeout=15)
 
 
 app = FastAPI(title="Sotuv agenti", lifespan=lifespan)
@@ -253,7 +259,8 @@ async def telegram_webhook(request: Request):
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "ai": agent.ai is not None, "profillar": len(agent.profiles)}
+    return {"ok": True, "ai": agent.ai is not None, "ai_ok": agent.ai is not None and not agent.ai.problem,
+            "profillar": len(agent.profiles)}
 
 
 # Ochiq sahifalar: Meta ilovani Live qilish va App Review uchun Privacy Policy va Data Deletion manzillarini so'raydi
@@ -279,6 +286,54 @@ def _session_token() -> str:
     return hmac.new(env.admin_password.encode(), b"panel-session-v1", hashlib.sha256).hexdigest()
 
 
+LOGIN_MAX_FAILS, LOGIN_WINDOW = 10, 600  # bitta manzildan 10 daqiqada shuncha xato paroldan keyin kutish kerak
+login_guard: dict[str, list[float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    """Kiruvchining haqiqiy manzili. Noma'lum bo'lsa — "": proksi ortida hamma bitta manzil bo'lib ko'rinadi,
+    uni bloklash egasini ham to'sib qo'yardi."""
+    forwarded = request.headers.get("cf-connecting-ip", "").strip()
+    if forwarded:
+        return forwarded[:64]
+    host = request.client.host if request.client else ""
+    try:
+        return "" if ipaddress.ip_address(host).is_private else host
+    except ValueError:
+        return host
+
+
+def _is_https(request: Request) -> bool:
+    """SSL odatda nginx yoki Cloudflare'da tugaydi, ilovaga so'rov oddiy http bo'lib keladi."""
+    return (request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+            or env.public_url == f"https://{request.url.netloc}")
+
+
+def _login_blocked(request: Request) -> bool:
+    ip = _client_ip(request)
+    if not ip:
+        return False
+    recent = [t for t in login_guard.get(ip, []) if time.monotonic() - t < LOGIN_WINDOW]
+    if recent:
+        login_guard[ip] = recent
+    else:
+        login_guard.pop(ip, None)
+    return len(recent) >= LOGIN_MAX_FAILS
+
+
+def _check_password(request: Request, password: str) -> bool:
+    """Parolni tekshiradi; ko'p xato qilingan manzil vaqtincha bloklanadi (kirib turgan egasiga ta'sir qilmaydi)."""
+    if not env.admin_password or _login_blocked(request):
+        return False
+    if hmac.compare_digest(password.encode(), env.admin_password.encode()):
+        return True
+    if ip := _client_ip(request):
+        if len(login_guard) > 5000:  # soxta manzillar xotirani to'ldirmasin
+            login_guard.clear()
+        login_guard.setdefault(ip, []).append(time.monotonic())
+    return False
+
+
 def is_logged_in(request: Request) -> bool:
     if not env.admin_password:
         return False
@@ -291,7 +346,7 @@ def is_logged_in(request: Request) -> bool:
             password = base64.b64decode(header[6:]).decode().split(":", 1)[1]
         except Exception:  # noqa: BLE001
             return False
-        return hmac.compare_digest(password.encode(), env.admin_password.encode())
+        return _check_password(request, password)
     return False
 
 
@@ -303,14 +358,16 @@ def admin(request: Request) -> str:
 
 @app.get("/kirish")
 async def login_page(request: Request, xato: str = ""):
-    return templates.TemplateResponse(request, "login.html", {"xato": xato, "no_password": not env.admin_password})
+    return templates.TemplateResponse(request, "login.html", {"xato": xato, "no_password": not env.admin_password,
+                                                              "blocked": _login_blocked(request)})
 
 
 @app.post("/kirish")
-async def login(parol: str = Form("")):
-    if env.admin_password and hmac.compare_digest(parol.encode(), env.admin_password.encode()):
+async def login(request: Request, parol: str = Form("")):
+    if _check_password(request, parol):
         resp = RedirectResponse("/", 303)
-        resp.set_cookie(SESSION_COOKIE, _session_token(), httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30)
+        resp.set_cookie(SESSION_COOKIE, _session_token(), httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30,
+                        secure=_is_https(request))
         return resp
     return RedirectResponse("/kirish?xato=1", 303)
 
@@ -328,6 +385,7 @@ def setup_status() -> dict:
     connected = [a for a in accounts if a.get("ig_user_id") and a.get("ig_token")]
     return {
         "claude": agent.ai is not None,
+        "claude_problem": agent.ai.problem if agent.ai else "",
         "telegram_bot": bool(env.telegram_bot_token),
         "telegram_group": bool(env.telegram_chat_id),
         "instagram_app": bool(env.ig_app_id and env.ig_app_secret),
@@ -337,11 +395,27 @@ def setup_status() -> dict:
     }
 
 
-def render(request: Request, name: str, **ctx):
-    status = setup_status()
-    return templates.TemplateResponse(request, name, {
-        "page": name, "accounts": db.list_accounts(), "setup": status,
-        "pending_gaps": len(db.list_gaps(status="kutilmoqda")) + len(db.list_gaps(status="taklif")), **ctx})
+PROFILE_COOKIE = "profil"
+
+
+def current_profile(request: Request, wanted: int = 0) -> dict | None:
+    """Panelda tanlangan Instagram profili: havoladagi (wanted) → oxirgi tanlangan → birinchi ulangan."""
+    accounts = db.list_accounts()
+    by_id = {a["id"]: a for a in accounts}
+    for pid in (wanted, _opt_int(request.cookies.get(PROFILE_COOKIE))):
+        if pid in by_id:
+            return by_id[pid]
+    return next((a for a in accounts if a.get("ig_token")), accounts[0] if accounts else None)
+
+
+def render(request: Request, name: str, cur: dict | None = None, **ctx):
+    """cur — sahifa qaysi profilga tegishli. Suhbatlar faqat shu profilniki bo'ladi va tanlov eslab qolinadi."""
+    cur = cur or current_profile(request)
+    resp = templates.TemplateResponse(request, name, {
+        "page": name, "accounts": db.list_accounts(), "setup": setup_status(), "cur": cur, "attention": db.attention(), **ctx})
+    if cur and request.cookies.get(PROFILE_COOKIE) != str(cur["id"]):
+        resp.set_cookie(PROFILE_COOKIE, str(cur["id"]), httponly=True, samesite="lax", max_age=60 * 60 * 24 * 365, secure=_is_https(request))
+    return resp
 
 
 def back(url: str, xato: str | None = None, ok: str | None = None) -> RedirectResponse:
@@ -476,9 +550,13 @@ async def connections_claude_test(_: str = Depends(admin)):
     if agent.ai is None:
         return back("/ulanishlar", xato="Avval Claude kalitini kiriting.")
     try:
-        r = await agent.ai.client.messages.create(model=agent.ai.model, max_tokens=50,
+        # Fikrlash ham max_tokens'ga kiradi: 50 token fikrlashga ketib, matn bo'sh qolishi mumkin edi.
+        r = await agent.ai.client.messages.create(model=agent.ai.model, max_tokens=2000,
+                                                  output_config={"effort": "low"},
                                                   messages=[{"role": "user", "content": "Salom! Bir so'z bilan javob ber."}])
         text = next((b.text for b in r.content if b.type == "text"), "")
+        if not text:
+            return back("/ulanishlar", xato=f"Claude javob qaytarmadi (stop_reason: {r.stop_reason})")
         return back("/ulanishlar", ok=f"Claude ishlayapti ({agent.ai.model}): {text[:60]}")
     except Exception as e:  # noqa: BLE001
         return back("/ulanishlar", xato=f"Claude ishlamadi: {str(e)[:250]}")
@@ -528,12 +606,14 @@ def _sim_load(pid: int) -> dict:
 
 @app.get("/sinash")
 async def simulate_page(request: Request, _: str = Depends(admin), profil: int = 0, xato: str = ""):
-    profiles = list(agent.profiles.values())
-    if not profiles:
+    cur = current_profile(request, profil)
+    if not cur:
         return back("/profillar", xato="Avval profil yarating.")
-    prof = agent.profiles.get(profil) or profiles[0]
+    prof = agent.profiles.get(cur["id"])
+    if not prof:
+        return back(f"/profil/{cur['id']}", xato="Bu profil o'chirilgan. Sinash uchun avval uni yoqing.")
     sim = _sim_load(prof.id)
-    return render(request, "simulate.html", prof=prof, sim=sim, xato=xato, products=len(agent.products_for(prof)),
+    return render(request, "simulate.html", cur=cur, prof=prof, sim=sim, xato=xato, products=len(agent.products_for(prof)),
                   comment=json.loads(db.kv_get(f"sinov-komment:{prof.id}", "") or "{}"))
 
 
@@ -604,7 +684,7 @@ async def profile_page(acc_id: int, request: Request, _: str = Depends(admin), x
     for item in simple:
         groups.setdefault(item["group"], []).append(item)
     history = json.loads(db.kv_get(f"tarix:{acc_id}", "") or "{}")
-    return render(request, "profile.html", acc=acc, history=history, masked=(token[:6] + "…" + token[-4:]) if len(token) > 12 else "", simple=simple, groups=list(groups.items()),
+    return render(request, "profile.html", cur=acc, acc=acc, history=history, masked=(token[:6] + "…" + token[-4:]) if len(token) > 12 else "", simple=simple, groups=list(groups.items()),
                   products=products, categories=db.product_categories(), xato=xato, ok=ok,
                   posts=agent.profiles[acc_id].posts if acc_id in agent.profiles else [])
 
@@ -788,9 +868,9 @@ async def profile_settings_save(acc_id: int, request: Request, _: str = Depends(
             value = raw == "1"
         elif kind == "int":
             try:
-                value = int(str(raw or "0").strip())
+                value = int(str(raw).strip())
             except ValueError:
-                continue
+                continue  # bo'sh yoki noto'g'ri — eski qiymat qoladi (0 bo'lsa AI umuman javob bermay qo'yardi)
         elif kind == "lines":
             value = [x.strip().lstrip("@") if "username" in path else x.strip()
                      for x in str(raw or "").splitlines() if x.strip()]
@@ -856,12 +936,12 @@ async def products(request: Request, _: str = Depends(admin), kategoriya: str = 
 
 
 @app.get("/mahsulot/{pid}")
-async def product_page(pid: int, request: Request, _: str = Depends(admin)):
+async def product_page(pid: int, request: Request, _: str = Depends(admin), xato: str = ""):
     product = db.get_product(pid) if pid else {"id": 0, "post_ids": [], "in_stock": 1}
     if product is None:
         raise HTTPException(404)
     posts = [p for prof in agent.profiles.values() for p in prof.posts]
-    return render(request, "product.html", p=product, categories=db.product_categories(), posts=posts,
+    return render(request, "product.html", xato=xato, p=product, categories=db.product_categories(), posts=posts,
                   memory=[m for m in db.list_memory() if m["product_id"] == pid] if pid else [])
 
 
@@ -879,7 +959,10 @@ async def product_save(pid: int, name: str = Form(...), category: str = Form(...
                   post_ids=[x.strip() for x in post_ids.replace(",", " ").split() if x.strip()],
                   old_price=catalog.parse_price(old_price))
     if pid:
-        db.update_product(pid, **fields)
+        try:
+            db.update_product(pid, **fields)
+        except sqlite3.IntegrityError:
+            return back(f"/mahsulot/{pid}", xato=f"«{fields['category']}» kategoriyasida «{fields['name']}» nomli mahsulot allaqachon bor.")
     else:
         pid = db.upsert_product(**fields, source="qolda")
     return back("/mahsulotlar", ok=f"«{fields['name']}» saqlandi")
@@ -961,8 +1044,9 @@ async def products_template(_: str = Depends(admin)):
 
 # --- Xotira ---
 @app.get("/xotira")
-async def memory_page(request: Request, _: str = Depends(admin), ok: str = ""):
-    return render(request, "memory.html", memory=db.list_memory(), products=db.list_products(), ok=ok)
+async def memory_page(request: Request, _: str = Depends(admin), profil: int = 0, ok: str = ""):
+    cur = current_profile(request, profil)
+    return render(request, "memory.html", cur=cur, memory=db.list_memory(cur and cur["id"]), products=db.list_products(), ok=ok)
 
 
 @app.post("/xotira/{mid}")
@@ -982,17 +1066,19 @@ async def memory_save(mid: int, question: str = Form(""), answer: str = Form("")
 
 # --- Javobsiz savollar ---
 @app.get("/savollar")
-async def gaps(request: Request, _: str = Depends(admin), ok: str = ""):
-    return render(request, "gaps.html", gaps=db.list_gaps(), ok=ok)
+async def gaps(request: Request, _: str = Depends(admin), profil: int = 0, ok: str = "", xato: str = ""):
+    cur = current_profile(request, profil)
+    return render(request, "gaps.html", cur=cur, gaps=db.list_gaps(cur["id"]) if cur else [], ok=ok, xato=xato)
 
 
 @app.post("/savollar/guruhga")
-async def gaps_to_telegram(_: str = Depends(admin)):
-    """Javob kutayotgan savollarni Telegram guruhga yuborish — Reply qilib javob berish uchun."""
+async def gaps_to_telegram(request: Request, _: str = Depends(admin)):
+    """Tanlangan profilning javob kutayotgan savollarini Telegram guruhga yuborish — Reply qilib javob berish uchun."""
+    cur = current_profile(request)
     if not (env.telegram_bot_token and env.telegram_chat_id):
         return back("/savollar", xato="Avval Telegram bot va guruhni ulang (Ulanishlar).")
     sent = 0
-    for gap in db.list_gaps(status="kutilmoqda")[:15]:
+    for gap in db.list_gaps(cur and cur["id"], status="kutilmoqda")[:15]:
         prof = agent.profiles.get(gap["account_id"])
         if prof:
             await agent._send_gap(prof, gap, None, db.get_product(gap.get("product_id")))
@@ -1014,17 +1100,22 @@ async def gap_answer(gap_id: int, javob: str = Form(""), qamrov: str = Form("pro
 
 # --- Dialoglar va kommentlar ---
 @app.get("/dialoglar")
-async def dialogs(request: Request, _: str = Depends(admin), profil: int = 0):
-    return render(request, "dialogs.html", convs=db.list_convs(profil or None), now=iso(), profil=profil)
+async def dialogs(request: Request, _: str = Depends(admin), profil: int = 0, q: str = "", filtr: str = ""):
+    cur = current_profile(request, profil)
+    return render(request, "inbox.html", cur=cur, conv=None, q=q, filtr=filtr,
+                  convs=db.list_convs(cur["id"], q=q, filtr=filtr) if cur else [])
 
 
 @app.get("/dialog/{conv_id}")
-async def dialog(conv_id: str, request: Request, _: str = Depends(admin)):
+async def dialog(conv_id: str, request: Request, _: str = Depends(admin), q: str = "", filtr: str = "", xato: str = ""):
     conv = db.get_conv(conv_id)
     if not conv:
         raise HTTPException(404)
-    return render(request, "dialog.html", conv=conv, messages=db.history(conv_id, 200), active=agent.ai_active(conv),
-                  account=db.get_account(conv["account_id"]))
+    db.mark_seen(conv_id)
+    account = db.get_account(conv["account_id"])
+    return render(request, "inbox.html", cur=account, conv=conv, q=q, filtr=filtr, xato=xato,
+                  convs=db.list_convs(conv["account_id"], q=q, filtr=filtr), items=view.thread(db.history(conv_id, 200)),
+                  active=agent.ai_active(conv), can_write=agent.dm_window_open(conv_id))
 
 
 @app.post("/dialog/{conv_id}/ai")
@@ -1038,13 +1129,23 @@ async def dialog_toggle(conv_id: str, holat: str = Form(...), _: str = Depends(a
 
 @app.post("/dialog/{conv_id}/yuborish")
 async def dialog_send(conv_id: str, matn: str = Form(...), _: str = Depends(admin)):
-    await agent.send_operator_message(conv_id, matn)
-    return RedirectResponse(f"/dialog/{quote(conv_id)}", 303)
+    sent = await agent.send_operator_message(conv_id, matn)
+    return back(f"/dialog/{quote(conv_id)}", xato=None if sent else "Xabar yuborilmadi. Instagram ruxsat bermadi yoki aloqa uzildi.")
 
 
 @app.get("/kommentlar")
-async def comments(request: Request, _: str = Depends(admin), profil: int = 0):
-    return render(request, "comments.html", comments=db.list_comments(profil or None), profil=profil)
+async def comments(request: Request, _: str = Depends(admin), profil: int = 0, filtr: str = ""):
+    cur = current_profile(request, profil)
+    groups = {"savol": ("SAVOL", "XARID"), "salbiy": ("SHIKOYAT", "SALBIY", "HAQORAT", "SPAM"), "kutmoqda": ("?",)}
+    rows = db.list_comments(cur["id"]) if cur else []
+    counts = {k: sum(r["category"] in cats for r in rows) for k, cats in groups.items()}
+    prof = agent.profiles.get(cur["id"]) if cur else None
+    for r in rows:
+        key = conv_key(r["account_id"], r["user_id"]) if r["user_id"] else ""
+        r["dialog"] = key if key and db.get_conv(key) else None
+    return render(request, "comments.html", cur=cur, filtr=filtr, counts=counts, total=len(rows),
+                  comments=[r for r in rows if filtr not in groups or r["category"] in groups[filtr]],
+                  posts={str(p.get("id")): p for p in (prof.posts if prof else [])})
 
 
 @app.post("/telegram/test")

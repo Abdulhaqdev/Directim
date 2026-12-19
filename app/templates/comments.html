@@ -1,18 +1,21 @@
 {% extends "base.html" %}{% from "_icons.html" import icon %}{% from "_ui.html" import avatar, empty %}
 {% block title %}Kommentlar{% endblock %}
 {% block body %}
-<header class="page-head"><div><h1>Kommentlar</h1><p>Post ostidagi kommentlar va agent nima qilgani.</p></div>
-  <form method="get"><label class="sr-only" for="f-prof">Profil</label><select id="f-prof" class="auto" name="profil" onchange="this.form.submit()"><option value="0">Barcha profillar</option>
-  {% for a in accounts %}<option value="{{ a.id }}" {{ 'selected' if profil==a.id }}>{{ a.name }}</option>{% endfor %}</select></form></header>
+<header class="page-head"><div><h1>Kommentlar</h1><p>{{ cur.name if cur else 'Profil' }} postlari ostidagi kommentlar va agent nima qilgani.</p></div></header>
+<nav class="chips" style="margin-bottom:16px" aria-label="Kommentlarni saralash">
+  {% for key, label, n in [('', 'Hammasi', total), ('savol', 'Savol va xarid', counts.savol), ('salbiy', 'Salbiy va shikoyat', counts.salbiy), ('kutmoqda', 'Javob kutmoqda', counts.kutmoqda)] %}
+  <a class="chip {{ 'on' if filtr == key }}"{% if filtr == key %} aria-current="true"{% endif %} href="/kommentlar{% if key %}?filtr={{ key }}{% endif %}">{{ label }} <span class="faint">{{ n }}</span></a>{% endfor %}
+</nav>
 <section class="card flush" aria-label="Kommentlar ro'yxati">
-{% for c in comments %}
-  <div class="list-row" style="align-items:flex-start">{{ avatar(c.username, loop.index0, 'sm') }}
-    <div class="grow"><div class="row" style="gap:8px"><span class="strong">@{{ c.username }}</span>
-      <span class="badge {{ 'danger' if c.category in ['HAQORAT','SALBIY','SPAM'] else ('warn' if c.category=='SHIKOYAT' else ('ok' if c.category in ['SAVOL','XARID'] else '')) }}">{{ c.category }}</span>
-      <span class="small faint num">{{ c.account_name }}, {{ c.created_at|vaqt }}</span></div>
-      <div style="margin-top:3px">{{ c.text }}</div>
-      {% if c.public_reply %}<div class="small muted row nowrap" style="margin-top:6px;gap:8px;align-items:flex-start"><span style="margin-top:2px">{{ icon('arrow-right', 'sm') }}</span><span>{{ c.public_reply }}</span></div>{% endif %}
-      <div class="small faint" style="margin-top:3px">{{ c.action }}</div></div></div>
-{% else %}{{ empty('comment', "Hali komment yo'q", "Postlaringiz ostiga komment yozilganda agent ishi shu yerda ko'rinadi.") }}{% endfor %}
+{% for c in comments %}{% set cat = c.category|toifa %}{% set post = posts.get(c.media_id|string) %}
+  <article class="cm">{{ avatar(c.username, c.username|rang, 'round') }}
+    <div class="grow">
+      <div class="row between nowrap" style="align-items:flex-start"><div class="txt"><b>{{ c.username or 'mijoz' }}</b>{{ c.text }}</div><span class="badge {{ cat[1] }}">{{ cat[0] }}</span></div>
+      <div class="foot"><span class="num" title="{{ c.created_at|vaqt }}">{{ c.created_at|qachon }}</span><span>{{ c.action }}</span>
+        {% if c.dialog %}<a class="link" href="/dialog/{{ c.dialog|urlencode }}">Direct'ni ochish</a>{% endif %}
+        {% if post %}<a class="link" href="{{ post.permalink }}" target="_blank" rel="noopener"><span class="post-ref">{{ (post.caption or 'Post')[:60] }}</span>{{ icon('external', 'sm') }}</a>{% endif %}</div>
+      {% if c.public_reply %}<div class="reply">{{ avatar(cur.name, cur.id, 'xs round') }}<div class="txt small"><b>{{ cur.ig_username or cur.name }}</b>{{ c.public_reply }}</div></div>{% endif %}
+    </div></article>
+{% else %}{% if filtr %}{{ empty('comment', "Bunday komment yo'q", "Boshqa bo'limni tanlang.") }}{% else %}{{ empty('comment', "Hali komment yo'q", "Postlaringiz ostiga komment yozilganda agent ishi shu yerda ko'rinadi.") }}{% endif %}{% endfor %}
 </section>
 {% endblock %}

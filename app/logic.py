@@ -6,8 +6,9 @@ import json
 import logging
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Callable
 
 from . import telegram as tgfmt
@@ -16,9 +17,19 @@ from .db import DB, conv_key, iso, now, parse_iso, split_categories
 from .instagram import IGError, split_text
 from .settings import Config
 
+# AI'ga yuboriladigan oxirgi xabarlar soni (har so'rovda qayta yuboriladi)
+HISTORY_MESSAGES = 20
 log = logging.getLogger("logic")
 
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?\s*998[\s\-()]*)?(\d{2})[\s\-()]*(\d{3})[\s\-]*(\d{2})[\s\-]*(\d{2})(?!\d)")
+
+
+def trivial_comment(text: str) -> bool:
+    """Faqat emoji, belgi yoki @belgilashdan iborat komment (masalan «😍😍», «@do'stim»). «+» bunga kirmaydi — u savol."""
+    t = text.strip()
+    if t.strip("+") == "":
+        return False
+    return not re.search(r"[^\W_]", re.sub(r"@[\w.]+", "", t))
 
 
 def extract_phone(text: str | None) -> str | None:
@@ -37,6 +48,11 @@ def extract_phone(text: str | None) -> str | None:
 DM_WINDOW = timedelta(hours=23)       # Instagram: mijozning oxirgi xabaridan 24 soat ichida yozish mumkin
 SESSION_GAP = timedelta(hours=24)     # shundan ko'p jim tursa — yangi suhbat (hisoblagichlar nolga)
 ALERT_COOLDOWN = timedelta(hours=1)
+REPLY_GRACE = timedelta(minutes=1)    # shundan ko'p javobsiz qolgan xabarni fon vazifasi qayta ko'radi
+COMMENT_RETRY = timedelta(hours=24)   # AI ishlamaganda kelgan komment shu muddat ichida qayta ishlanadi
+OUTBOX_TTL = timedelta(hours=48)      # Telegram shuncha vaqt ulanmasa, eski «operator kerak» xabari endi yuborilmaydi
+MAX_TRIES = 3                         # AI aynan shu xabarga javob tuza olmasa — necha marta urinamiz
+AI_BACKOFF_MAX = 30                   # daqiqa: AI ishlamayotganda qayta urinishlar orasidagi eng uzun tanaffus
 
 
 def is_cyrillic(text: str) -> bool:
@@ -125,6 +141,8 @@ class Agent:
         self._sent_texts: dict[str, list[tuple[float, str]]] = {}
         self._delivered: set[tuple[int, str]] = set()
         self._tasks: set[asyncio.Task] = set()
+        self._ai_fails = 0
+        self._ai_retry_at: datetime | None = None   # AI ishlamayapti: shu paytgacha fon vazifalari so'rov yubormaydi
         self.on_main_chat = None  # main.py: asosiy guruh /start bilan o'zgarganda
         self.reload()
 
@@ -147,10 +165,12 @@ class Agent:
     def products_for(self, profile: Profile) -> list[dict]:
         return self.db.list_products(profile.categories)
 
-    def knowledge(self, profile: Profile) -> str:
+    def knowledge(self, profile: Profile, with_posts: bool = True) -> str:
+        """with_posts=False — komment uchun: o'sha postning matni so'rovga alohida qo'shiladi, qolgan postlar kerak emas."""
         products = self.products_for(profile)
         memory = self.db.memory_for(profile.id, {p["id"] for p in products})
-        return build_knowledge(profile.account.get("business_text") or "", products, memory, profile.posts)
+        return build_knowledge(profile.account.get("business_text") or "", products, memory,
+                               profile.posts if with_posts else [])
 
     async def refresh_posts(self, profile: Profile | None = None) -> None:
         for p in [profile] if profile else list(self.profiles.values()):
@@ -176,8 +196,26 @@ class Agent:
 
     def _pause(self, profile: Profile, conv_id: str) -> float:
         hours = float(profile.cfg.get("operator_yozsa_ai_toxtash_soat", 12))
-        self.db.update_conv(conv_id, paused_until=iso(now() + timedelta(hours=hours)))
+        self.db.update_conv(conv_id, paused_until=iso(now() + timedelta(hours=hours)), reply_due=None, reply_tries=0)
         return hours
+
+    # --- AI holati ---
+    def reset_ai_backoff(self) -> None:
+        self._ai_fails, self._ai_retry_at = 0, None
+
+    def _ai_usable(self) -> bool:
+        return self.ai is not None and (self._ai_retry_at is None or now() >= self._ai_retry_at)
+
+    def _note_ai(self, result) -> None:
+        """Har bir AI javobidan keyin: xizmat ishlamasa tanaffus uzayib boradi (1, 2, 4 … 30 daqiqa)."""
+        if result is not None:
+            self.reset_ai_backoff()
+        elif self.ai.unavailable and self._ai_usable():
+            self._ai_retry_at = now() + timedelta(minutes=min(2 ** self._ai_fails, AI_BACKOFF_MAX))
+            self._ai_fails = min(self._ai_fails + 1, 10)
+
+    def _chat(self, profile: Profile | None) -> str:
+        return self.tg.resolve(profile.tg_chat if profile else None)
 
     async def alert(self, profile: Profile | None, key: str, text: str) -> None:
         """Muammo haqida Telegram'ga xabar (bir xil muammo — soatiga ko'pi bilan bir marta)."""
@@ -223,16 +261,22 @@ class Agent:
                 return True
         return False
 
-    async def send_dm(self, profile: Profile, igsid: str, text: str) -> list[str]:
-        """Direct'ga yuborish: har bir mid darhol eslab qolinadi, yuborish paytida echo kutiladi."""
-        self._note_sent(igsid, text)
+    @contextmanager
+    def _sending_to(self, igsid: str):
+        """Shu mijozga xabar ketayotgan payt. Direct va komment javobi bir vaqtda ketishi mumkin — sanab boriladi."""
         self._sending[igsid] = self._sending.get(igsid, 0) + 1
         try:
-            return await profile.ig.send_dm(igsid, text, on_sent=self.db.remember_sent)
+            yield
         finally:
             self._sending[igsid] -= 1
             if self._sending[igsid] <= 0:
-                self._sending.pop(igsid, None)
+                self._sending.pop(igsid)
+
+    async def send_dm(self, profile: Profile, igsid: str, text: str) -> list[str]:
+        """Direct'ga yuborish: har bir mid darhol eslab qolinadi, yuborish paytida echo kutiladi."""
+        self._note_sent(igsid, text)
+        with self._sending_to(igsid):
+            return await profile.ig.send_dm(igsid, text, on_sent=self.db.remember_sent)
 
     async def send_operator_message(self, conv_id: str, text: str) -> bool:
         """Paneldan operator xabari: yuboriladi, bir marta saqlanadi, AI vaqtincha jim turadi."""
@@ -317,6 +361,8 @@ class Agent:
         conv = self.db.get_conv(conv_key(profile.id, sender))
         if conv is None or not conv.get("username"):
             info = await profile.ig.get_user(sender)
+            if mid and self.db.has_mid(mid):
+                return  # kutish paytida shu xabarning takroriy nusxasi yozib bo'lingan
             conv = self.db.ensure_conv(profile.id, sender, info.get("username"), info.get("name"))
 
         last_dm = parse_iso(self.db.last_dm_user_at(conv["id"]))
@@ -365,7 +411,9 @@ class Agent:
 
     def _schedule_reply(self, conv_id: str) -> None:
         """Mijoz ketma-ket bir nechta xabar yozsa, hammasiga bitta javob.
-        Javob allaqachon yozilayotgan bo'lsa — uni uzmaymiz, tugagach qayta ko'rib chiqamiz."""
+        Javob allaqachon yozilayotgan bo'lsa — uni uzmaymiz, tugagach qayta ko'rib chiqamiz.
+        reply_due bazada turadi: AI ishlamasa yoki server o'chib qolsa, retry_replies keyin javob beradi."""
+        self.db.update_conv(conv_id, reply_due=iso())
         if conv_id in self._running:
             self._rerun.add(conv_id)
             return
@@ -381,15 +429,21 @@ class Agent:
             await lock.acquire()
         except asyncio.CancelledError:
             return
+        await self._run_reply(conv_id, lock, tail)
+
+    async def _run_reply(self, conv_id: str, lock: asyncio.Lock, tail: str | None = None) -> DMResult | None:
+        """lock allaqachon olingan bo'lishi kerak — shu yerda bo'shatiladi."""
         self._running.add(conv_id)
+        result = None
         late: list[str] = []
         try:
             start_id = self.db.max_message_id(conv_id)
-            await asyncio.shield(self.reply(conv_id, tail_user=tail))
+            result = await asyncio.shield(self.reply(conv_id, tail_user=tail))
             if conv_id in self._rerun:
                 late = self.db.user_texts_after(conv_id, start_id)
         except Exception:  # noqa: BLE001
             log.exception("Javob berishda xato")
+            await self._reply_failed(conv_id)
         finally:
             self._running.discard(conv_id)
             self._rerun.discard(conv_id)
@@ -398,7 +452,52 @@ class Agent:
             # Javob yozilayotganda mijoz yana yozdi — endi o'shalarga javob beramiz
             conv = self.db.get_conv(conv_id)
             if conv and self.ai_active(conv):
+                self.db.update_conv(conv_id, reply_due=iso())
                 self._pending[conv_id] = self.spawn(self._delayed_reply(conv_id, tail="\n".join(late)))
+        return result
+
+    async def _reply_failed(self, conv_id: str) -> None:
+        """Xizmat ishlayapti, lekin aynan shu dialogga javob chiqmayapti. Bir necha urinishdan keyin operatorga."""
+        conv = self.db.get_conv(conv_id)
+        if not conv or not conv.get("reply_due"):
+            return
+        tries = (conv.get("reply_tries") or 0) + 1
+        if tries < MAX_TRIES:
+            self.db.update_conv(conv_id, reply_tries=tries)
+            return
+        self.db.update_conv(conv_id, reply_due=None, reply_tries=0, handoff_sent=1)
+        profile = self.profiles.get(conv["account_id"])
+        if profile:
+            last = self.db.history(conv_id, 1)
+            await self._handoff(profile, conv, "AI bu xabarga javob tuza olmadi", last[-1]["text"] if last else "")
+
+    async def retry_replies(self) -> int:
+        """Javobsiz qolgan mijozlarga javob beradi (AI ishlamagan yoki server qayta ishga tushgan bo'lsa)."""
+        sent = 0
+        for row in self.db.due_replies(iso(now() - REPLY_GRACE)):
+            if not self._ai_usable():
+                break
+            conv_id = row["id"]
+            pending = self._pending.get(conv_id)
+            if conv_id in self._running or (pending and not pending.done()):
+                continue
+            lock = self._locks.setdefault(conv_id, asyncio.Lock())
+            await lock.acquire()
+            pending = self._pending.get(conv_id)
+            if pending and not pending.done():  # navbat kutguncha mijoz yana yozdi — o'sha vazifa hammasiga javob beradi
+                lock.release()
+                continue
+            conv = self.db.get_conv(conv_id)
+            profile = self.profiles.get(conv["account_id"]) if conv else None
+            wanted = (conv and conv.get("reply_due") and profile and self.ai_active(conv) and self.dm_window_open(conv_id)
+                      and profile.cfg.get("direct.yoqilgan", True) and self._allowed(profile, conv.get("username")))
+            if not wanted:
+                lock.release()
+                self.db.update_conv(conv_id, reply_due=None, reply_tries=0)
+                continue
+            if await self._run_reply(conv_id, lock):
+                sent += 1
+        return sent
 
     async def flush(self) -> None:
         """Testlar uchun: barcha kutilayotgan javoblar va fon vazifalari tugaguncha kutish."""
@@ -411,7 +510,7 @@ class Agent:
     def _build_messages(self, conv: dict, images: list[tuple[str, str]], extra_note: str | None,
                         tail_user: str | None = None) -> list[dict]:
         msgs: list[dict] = []
-        for r in self.db.history(conv["id"], limit=40):
+        for r in self.db.history(conv["id"], limit=HISTORY_MESSAGES):
             role = "user" if r["role"] == "user" else "assistant"
             text = f"[Operator yozdi] {r['text']}" if r["role"] == "operator" else r["text"]
             if msgs and msgs[-1]["role"] == role:
@@ -466,15 +565,15 @@ class Agent:
                 return None  # eslatma uchun "operator kerak" deb yolg'on signal bermaymiz
             if not conv.get("handoff_sent"):
                 last = self.db.history(conv_id, 1)
-                await self.tg.send(tgfmt.handoff_message(profile.account, conv, f"AI {max_replies} ta javob chegarasiga yetdi",
-                                                         last[-1]["text"] if last else ""), profile.tg_chat,
-                                   buttons=tgfmt.handoff_buttons(conv_id))
+                await self._handoff(profile, conv, f"AI {max_replies} ta javob chegarasiga yetdi", last[-1]["text"] if last else "")
                 self.db.update_conv(conv_id, handoff_sent=1)
+            self.db.update_conv(conv_id, reply_due=None, reply_tries=0)
             return None
 
-        images = []
+        images, urls = [], []
         if profile.cfg.get("direct.rasm_tushunish", True):
-            for url in self._pending_images.pop(conv_id, []):
+            urls = self._pending_images.pop(conv_id, [])
+            for url in urls:
                 img = await profile.ig.download_image(url)
                 if img:
                     images.append(img)
@@ -483,10 +582,17 @@ class Agent:
         if not messages:
             return None
         result = await self.ai.dm_reply(self.knowledge(profile), dm_rules(profile.cfg, profile.username), messages)
+        self._note_ai(result)
         if result is None:
-            await self.alert(profile, "ai", f"AI javob bermadi ({getattr(self.ai, 'last_error', '') or 'nomaʼlum xato'}). "
-                                            f"Mijoz: @{conv.get('username') or conv['igsid']} javobsiz qoldi.")
+            if urls:  # keyingi urinishda rasm ham ko'rinsin
+                self._pending_images[conv_id] = urls + self._pending_images.get(conv_id, [])
+            await self.alert(profile, "ai", f"AI javob bermadi ({self.ai.last_error or 'nomaʼlum xato'}). "
+                                            f"Mijoz: @{conv.get('username') or conv['igsid']} javob kutmoqda, AI tiklangach o'zi yozadi.")
+            if source == "dm" and not self.ai.unavailable:
+                await self._reply_failed(conv_id)
             return None
+        # Yuborishdan OLDIN belgilanadi: yuborish yarmida uzilsa ham mijozga bir xil javob ikki marta ketmaydi
+        self.db.update_conv(conv_id, reply_due=None, reply_tries=0)
         await self._apply_dm_result(profile, conv, result, source)
         return result
 
@@ -546,11 +652,29 @@ class Agent:
             await self.ask_owner(profile, result.unknown_question, result.product_id, fresh)
 
         if result.needs_human and profile.cfg.get("sotuv.operatorga_uzatish", True):
-            await self.tg.send(tgfmt.handoff_message(profile.account, fresh, result.handoff_reason or "Mijoz operator so'radi", last_user),
-                               profile.tg_chat, buttons=tgfmt.handoff_buttons(conv_id))
+            await self._handoff(profile, fresh, result.handoff_reason or "Mijoz operator so'radi", last_user)
             self._pause(profile, conv_id)
             self.db.update_conv(conv_id, handoff_sent=1)
             self.db.log("operator", f"{conv.get('username') or conv['igsid']}: operatorga uzatildi", profile.id)
+
+    async def _handoff(self, profile: Profile, conv: dict, reason: str, last_text: str) -> None:
+        """«Operator kerak» xabari. Telegram ishlamasa navbatga yoziladi — mijoz e'tiborsiz qolmasin."""
+        text = tgfmt.handoff_message(profile.account, conv, reason, last_text)
+        buttons = tgfmt.handoff_buttons(conv["id"])
+        if not await self.tg.send(text, profile.tg_chat, buttons=buttons):
+            self.db.add_outbox(profile.id, text, buttons)
+
+    async def flush_outbox(self) -> int:
+        sent = 0
+        for row in self.db.outbox(since=iso(now() - OUTBOX_TTL)):
+            chat = self._chat(self.profiles.get(row["account_id"]))
+            if not self.tg.ready(chat):
+                continue
+            if not await self.tg.send(row["text"], chat, buttons=row["buttons"]):
+                break
+            self.db.delete_outbox(row["id"])
+            sent += 1
+        return sent
 
     # --- Javobsiz savol → egasiga → xotira ---
     async def ask_owner(self, profile: Profile, question: str, product_id: int | None, conv: dict | None) -> None:
@@ -572,21 +696,20 @@ class Agent:
             await self._send_gap(profile, gap, conv, product)
 
     async def _send_gap(self, profile: Profile, gap: dict, conv: dict | None, product: dict | None) -> None:
-        chat = profile.tg_chat or self.tg.default_chat_id
         msg_id = await self.tg.send(tgfmt.gap_message(profile.account, conv, gap["question"], product, gap["id"],
-                                                      gap.get("hits") or 1, iso()), chat,
+                                                      gap.get("hits") or 1, iso()), profile.tg_chat,
                                     buttons=tgfmt.gap_buttons(gap["id"]))
         if msg_id:
-            self.db.set_gap_tg(gap["id"], chat, msg_id)
+            # Guruh ID'si yuborilgandan KEYIN olinadi: shu yuborishda supergroup'ga ko'chgan bo'lishi mumkin
+            self.db.set_gap_tg(gap["id"], self._chat(profile), msg_id)
 
     async def send_lead(self, profile: Profile, conv: dict, lead: dict, source: str) -> int | None:
         """Lidni bazaga yozadi va Telegram'ga «Sotildi / Bo'lmadi» tugmalari bilan yuboradi."""
         lead_id = self.db.add_lead(profile.id, conv["id"], lead.get("phone") or conv.get("phone"), lead, source, tg_sent=False)
-        chat = profile.tg_chat or self.tg.default_chat_id
-        msg_id = await self.tg.send(tgfmt.lead_message(profile.account, conv, lead, source), chat,
+        msg_id = await self.tg.send(tgfmt.lead_message(profile.account, conv, lead, source), profile.tg_chat,
                                     buttons=tgfmt.lead_buttons(lead_id))
         if msg_id:
-            self.db.mark_lead_sent(lead_id, chat, msg_id)
+            self.db.mark_lead_sent(lead_id, self._chat(profile), msg_id)
         return msg_id
 
     async def send_due_reminders(self) -> int:
@@ -612,15 +735,17 @@ class Agent:
         if not conv or not profile or not self.dm_window_open(conv_id):
             return False  # Instagram 24 soatdan keyin (yoki faqat komment yozgan bo'lsa) yozishga ruxsat bermaydi
         async with self._locks.setdefault(conv_id, asyncio.Lock()):
-            if not conv.get("ai_enabled") or self.ai is None:
-                try:
-                    mids = await self.send_dm(profile, conv["igsid"], answer)
-                except IGError as e:
-                    await self._ig_failed(profile, e, "egasining javobi")
-                    return False
-                self.db.add_message(conv_id, "operator", answer, "xotira", mids[0] if mids else None)
-                return True
-            return bool(await self.reply(conv_id, extra_note=self._answer_note(question, answer), source="xotira", force=True))
+            if conv.get("ai_enabled") and self.ai is not None:
+                if await self.reply(conv_id, extra_note=self._answer_note(question, answer), source="xotira", force=True):
+                    return True
+            # AI o'chirilgan yoki hozir ishlamayapti — javob egasi yozganidek ketadi
+            try:
+                mids = await self.send_dm(profile, conv["igsid"], answer)
+            except IGError as e:
+                await self._ig_failed(profile, e, "egasining javobi")
+                return False
+            self.db.add_message(conv_id, "operator", answer, "xotira", mids[0] if mids else None)
+            return True
 
     async def answer_gap(self, gap_id: int, answer: str, source: str = "panel", scope: str = "profil") -> int:
         """Egasining javobini xotiraga saqlaydi va kutayotgan mijozlarga yuboradi. Yuborilganlar sonini qaytaradi."""
@@ -686,6 +811,7 @@ class Agent:
             if not target:
                 await self.tg.send("Ulash havolasi eskirgan — paneldan yangisini oling.", chat_id)
                 return
+            self.db.kv_set(f"tg_bind:{arg}", "")  # bir martalik: guruhdagilar kodni ko'radi, boshqa guruhda ishlata olmasin
             title = (msg.get("chat") or {}).get("title") or chat_id
             if target == "main":
                 self.db.kv_set("cfg:telegram_chat_id", chat_id)
@@ -702,8 +828,11 @@ class Agent:
             await self.tg.send(f"✅ <b>Telegram-guruh ulandi</b>\n{tgfmt.esc(where)} lidlari, savollari va ogohlantirishlari shu yerga keladi.\n\n"
                                "Buyruqlar: /holat — bugungi natijalar, /savollar — javob kutayotgan savollar", chat_id)
             return
-        if admin_ids and user_id not in admin_ids:
-            return
+        if admin_ids:
+            if user_id not in admin_ids:
+                return
+        elif not self._known_chat(chat_id):
+            return  # botga begona odam yozdi — sotuv natijalarini ko'rsatmaymiz
         if cmd == "/holat":
             st = self.db.lead_stats(1)
             pending = len(self.db.list_gaps(status="kutilmoqda"))
@@ -717,6 +846,9 @@ class Agent:
                 profile = self.profiles.get(gap["account_id"])
                 if profile:
                     await self._send_gap(profile, gap, None, self.db.get_product(gap.get("product_id")))
+
+    def _known_chat(self, chat_id: str) -> bool:
+        return chat_id in {self.tg.resolve(a.get("tg_chat_id")) for a in self.db.list_accounts()} | {self.tg.resolve()}
 
     async def _handle_callback(self, cq: dict, admin_ids: set[str]) -> None:
         data = cq.get("data") or ""
@@ -813,6 +945,12 @@ class Agent:
             self.db.add_comment(**base_row, category="-", action="o'tkazildi")
             return
 
+        # Avval yozib qo'yamiz: AI ishlamasa yoki server o'chib qolsa, retry_comments keyin qayta ishlaydi
+        prev = self.db.get_comment(comment_id) or {}
+        tries = prev.get("tries") or 0
+        base_row["created_at"] = prev.get("created_at") or iso()
+        self.db.add_comment(**base_row, category="?", action="navbatda", tries=tries + 1)
+
         media = await profile.ig.get_media(media_id) if media_id else {}
         linked = self.db.products_for_post(media_id) if media_id else []
         block = (
@@ -823,10 +961,24 @@ class Agent:
         )
         result: CommentResult | None = None
         if self.ai is not None:
-            result = await self.ai.classify_comment(self.knowledge(profile), comment_rules(profile.cfg, profile.username), block)
+            if trivial_comment(text):
+                # Faqat emoji yoki @belgilash — AI'siz: so'rov yubormaymiz
+                only_tags = bool(re.fullmatch(r"(\s*@[\w.]+)+\s*", text))
+                result = CommentResult(category="BOSHQA" if only_tags else "NEYTRAL", public_reply="" if only_tags else "🤍",
+                                       dm_message="", unknown_question=None, product_id=None, reason="faqat emoji/belgilash")
+            else:
+                result = await self.ai.classify_comment(self.knowledge(profile, with_posts=False),
+                                                        comment_rules(profile.cfg, profile.username), block)
+                self._note_ai(result)
         if result is None:
-            self.db.add_comment(**base_row, category="?", action="AI javob bermadi")
+            outage = self.ai is None or self.ai.unavailable  # xizmat xatosi urinish hisoblanmaydi
+            self.db.add_comment(**base_row, category="?", action="AI javob bermadi", tries=tries if outage else tries + 1)
+            if self.ai is not None:
+                await self.alert(profile, "ai", f"AI javob bermadi ({self.ai.last_error or 'nomaʼlum xato'}). "
+                                                f"@{username} kommenti javob kutmoqda, AI tiklangach o'zi ishlaydi.")
             return
+        # Amallardan OLDIN: yarmida uzilsa ham mijozga ikki marta yozilmaydi
+        self.db.add_comment(**base_row, category=result.category, action="bajarilmoqda")
 
         category = result.category
         keywords = [k.lower() for k in profile.cfg.get("komment.direct_kalit_sozlar", []) or []]
@@ -866,11 +1018,8 @@ class Agent:
                 self.db.add_message(conv["id"], "user", f"[Kommentda yozdi] {text}", "comment")
                 try:
                     self._note_sent(user_id, split_text(result.dm_message)[0])
-                    self._sending[user_id] = self._sending.get(user_id, 0) + 1
-                    try:
+                    with self._sending_to(user_id):
                         mids = await profile.ig.private_reply(comment_id, result.dm_message, on_sent=self.db.remember_sent)
-                    finally:
-                        self._sending.pop(user_id, None)
                     self.db.add_message(conv["id"], "assistant", result.dm_message, "comment", mids[0] if mids else None)
                     self.db.update_conv(conv["id"], ai_replies=conv.get("ai_replies", 0) + 1)
                     actions.append("Direct'ga yozildi")
@@ -887,8 +1036,7 @@ class Agent:
                         lead.setdefault("product_id", product["id"])
                         self.db.update_conv(conv["id"], lead_data=lead)
                 if category == "SHIKOYAT":
-                    await self.tg.send(tgfmt.handoff_message(profile.account, conv, "Kommentda shikoyat", text), profile.tg_chat,
-                                       buttons=tgfmt.handoff_buttons(conv["id"]))
+                    await self._handoff(profile, conv, "Kommentda shikoyat", text)
                 if result.unknown_question:
                     await self.ask_owner(profile, result.unknown_question,
                                          result.product_id or (linked[0]["id"] if linked else None), self.db.get_conv(conv["id"]))
@@ -924,6 +1072,27 @@ class Agent:
 
         self.db.add_comment(**base_row, category=category, action=", ".join(actions) or "javobsiz", public_reply=public)
 
+    async def retry_comments(self) -> int:
+        """AI ishlamaganda (yoki server o'chib qolganda) qayta ishlanmay qolgan kommentlar."""
+        done = 0
+        for row in self.db.failed_comments(iso(now() - COMMENT_RETRY), MAX_TRIES):
+            if not self._ai_usable():
+                break
+            profile = self.profiles.get(row["account_id"])
+            if not profile or row["id"] in self._inflight_comments:
+                continue
+            value = {"id": row["id"], "text": row["text"], "from": {"id": row["user_id"], "username": row["username"]},
+                     "media": {"id": row["media_id"]}}
+            self._inflight_comments.add(row["id"])
+            try:
+                await self._process_comment(profile, value, row["id"], row["text"])
+            except Exception:  # noqa: BLE001
+                log.exception("Kommentni qayta ishlashda xato")
+            finally:
+                self._inflight_comments.discard(row["id"])
+            done += (self.db.get_comment(row["id"]) or {}).get("category") != "?"
+        return done
+
     # --- Instagram tarixini o'qish va o'rganish ---
     async def import_history(self, profile: Profile, max_conversations: int = 100, analyze: bool = True) -> dict:
         """Eski Direct yozishmalarni Instagram'dan oladi, bazaga yozadi va (Claude bo'lsa) tahlil qilib takliflar beradi.
@@ -944,8 +1113,8 @@ class Agent:
                 if not text:
                     continue
                 ours = str((m.get("from") or {}).get("id")) == profile.ig_id
-                if m.get("id") and not self.db.has_mid(m["id"]):
-                    created = (m.get("created_time") or "").replace("+0000", "+00:00") or None
+                created = (m.get("created_time") or "").replace("+0000", "+00:00") or None
+                if m.get("id") and not self.db.has_mid(m["id"]) and not self.db.has_same_message(conv["id"], ours, text, created):
                     self.db.add_message(conv["id"], "operator" if ours else "user", text, "tarix", m["id"], created_at=created)
                     report["xabarlar"] += 1
                 masked = PHONE_RE.sub("<TEL>", text)[:500]
@@ -1036,7 +1205,7 @@ class Agent:
 
     async def simulate_comment(self, profile: Profile, text: str) -> dict:
         block = f"Post matni: (sinov)\n\nKomment muallifi: @sinov_mijoz\nKomment: {text}"
-        result = await self.ai.classify_comment(self.knowledge(profile), comment_rules(profile.cfg, profile.username), block)
+        result = await self.ai.classify_comment(self.knowledge(profile, with_posts=False), comment_rules(profile.cfg, profile.username), block)
         if result is None:
             return {"error": getattr(self.ai, "last_error", "") or "nomaʼlum xato"}
         category = result.category
@@ -1079,28 +1248,32 @@ class Agent:
         return done
 
     async def retry_unsent_leads(self) -> int:
-        """Telegram'ga yetib bormagan lidlarni qayta yuboradi."""
-        sent = 0
+        """Telegram'ga yetib bormagan lidlarni qayta yuboradi (profil o'chirilgan bo'lsa ham — raqam yo'qolmasin)."""
+        sent, down = 0, set()
         for lead in self.db.unsent_leads():
-            profile = self.profiles.get(lead["account_id"])
-            conv = self.db.get_conv(lead["conv_id"])
-            if not profile or not conv:
+            account = self.db.get_account(lead["account_id"]) or {}
+            chat = self.tg.resolve(account.get("tg_chat_id"))
+            if chat in down or not self.tg.ready(chat):
                 continue
-            chat = profile.tg_chat or self.tg.default_chat_id
-            msg_id = await self.tg.send(tgfmt.lead_message(profile.account, conv, lead["data"], lead["source"]), chat,
+            conv = self.db.get_conv(lead["conv_id"]) or {"id": lead["conv_id"], "phone": lead["phone"]}
+            msg_id = await self.tg.send(tgfmt.lead_message(account, conv, lead["data"], lead["source"]), chat,
                                         buttons=tgfmt.lead_buttons(lead["id"]))
-            if msg_id:
-                self.db.mark_lead_sent(lead["id"], chat, msg_id)
-                sent += 1
+            if not msg_id:
+                down.add(chat)  # bu guruh hozir qabul qilmayapti — qolganini keyingi safar
+                continue
+            self.db.mark_lead_sent(lead["id"], self.tg.resolve(chat), msg_id)
+            sent += 1
+            if sent >= 20:
+                break  # Telegram guruhga daqiqasiga ~20 ta xabarga ruxsat beradi
         return sent
 
     # --- Eslatmalar ---
     async def run_followups(self) -> int:
-        if self.ai is None:
-            return 0
         since = iso(now() - timedelta(days=1))
         sent = 0
-        for conv in self.db.followup_candidates():
+        for conv in self.db.followup_candidates(iso(now() - DM_WINDOW)):
+            if not self._ai_usable():
+                break
             profile = self.profiles.get(conv["account_id"])
             if not profile or not profile.cfg.get("eslatma.yoqilgan", True):
                 continue
@@ -1120,6 +1293,8 @@ class Agent:
                 if self.db.last_message_role(conv["id"]) != "assistant" or conv["id"] in self._running:
                     continue  # shu paytda mijoz yozdi
                 result = await self.reply(conv["id"], extra_note=followup_rules(), source="followup")
+            if result is None and not self._ai_usable():
+                break  # AI ishlamayapti — yagona eslatma bekorga sarflanmasin
             self.db.update_conv(conv["id"], followups_sent=conv.get("followups_sent", 0) + 1)
             if result:
                 sent += 1

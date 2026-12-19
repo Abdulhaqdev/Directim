@@ -1,0 +1,96 @@
+{% extends "base.html" %}{% from "_icons.html" import icon %}{% from "_ui.html" import avatar, empty %}
+{% block title %}{{ (('@' ~ conv.username) if conv.username else (conv.name or 'Suhbat')) if conv else 'Direct' }}{% endblock %}
+{% block body_class %}wide{{ ' in-thread' if conv }}{% endblock %}
+{% macro title(c) %}{{ c.username or c.name or ('Mijoz ' ~ (c.igsid|string)[-4:]) }}{% endmacro %}
+{% macro link(id) %}/dialog/{{ id|urlencode }}{% if filtr or q %}?filtr={{ filtr|urlencode }}&amp;q={{ q|urlencode }}{% endif %}{% endmacro %}
+{% block body %}
+<div class="inbox">
+  <section class="threads" aria-label="Suhbatlar">
+    <div class="threads-head">
+      <h1>Direct</h1>
+      <form method="get" action="/dialoglar" role="search" class="searchbox" data-live-search>
+        {{ icon('search') }}<input type="search" name="q" value="{{ q }}" placeholder="Ism, telefon yoki xabar" aria-label="Suhbatlardan qidirish" autocomplete="off">
+        {% if filtr %}<input type="hidden" name="filtr" value="{{ filtr }}">{% endif %}
+      </form>
+      <nav class="chips" aria-label="Suhbatlarni saralash">
+        {% for key, label in [('', 'Hammasi'), ('yangi', 'Yangi'), ('operator', 'Operator'), ('lid', 'Lidlar')] %}
+        <a class="chip {{ 'on' if filtr == key }}"{% if filtr == key %} aria-current="true"{% endif %} href="/dialoglar{% if key %}?filtr={{ key }}{% endif %}">{{ label }}</a>{% endfor %}
+      </nav>
+    </div>
+    <div class="thread-list" data-live="threads">
+    {% for c in convs %}
+      <a class="thread{{ ' unread' if c.unread }}" href="{{ link(c.id) }}"{% if conv and c.id == conv.id %} aria-current="page"{% endif %}>
+        {{ avatar(title(c), (title(c)|string)|rang, 'round') }}
+        <span class="b"><span class="l1">{{ title(c) }}</span>
+          <span class="l2"><span class="ellipsis">{{ {'assistant': 'AI: ', 'operator': 'Siz: '}.get(c.last_role, '') }}{{ c.last_text|qisqa }}</span><span class="when">{{ c.last_at|qachon }}</span></span>
+          {% if c.needs_operator %}<span class="tagline danger">{{ icon('hand', 'sm') }}Operator kerak</span>
+          {% elif c.reply_due %}<span class="tagline warn">{{ icon('clock', 'sm') }}AI javobini kutmoqda</span>
+          {% elif c.phone %}<span class="tagline ok num">{{ icon('phone', 'sm') }}{{ c.phone }}</span>{% endif %}</span>
+        {% if c.unread %}<span class="unread-dot" title="O'qilmagan"></span>{% endif %}
+      </a>
+    {% else %}
+      {% if q or filtr %}{% call empty('search', 'Suhbat topilmadi', "Boshqa so'z yozing yoki filtrni olib tashlang.") %}<a class="btn sm ghost" href="/dialoglar">Hammasini ko'rsatish</a>{% endcall %}
+      {% else %}{% call empty('chat', "Hali suhbat yo'q", (cur.name ~ " profiliga mijoz yozganda shu yerda ko'rinadi.") if cur else "Avval Instagram profilini ulang.") %}<a class="btn sm ghost" href="/sinash">{{ icon('play') }}Agentni sinab ko'rish</a>{% endcall %}{% endif %}
+    {% endfor %}
+    </div>
+  </section>
+
+  {% if conv %}
+  <section class="talk" aria-label="{{ title(conv) }} bilan yozishma">
+    <header class="talk-head" data-live="head">
+      <a class="btn quiet icon back-btn" href="/dialoglar{% if filtr %}?filtr={{ filtr }}{% endif %}" aria-label="Suhbatlar ro'yxatiga qaytish">{{ icon('arrow-left') }}</a>
+      {{ avatar(title(conv), (title(conv)|string)|rang, 'round') }}
+      <div class="grow"><h2 class="ellipsis">{{ title(conv) }}</h2>
+        <div class="state {{ 'ok' if active else 'warn' }}"><span class="dot {{ 'ok' if active else 'warn' }}"></span>{% if active %}AI javob beryapti{% elif not conv.ai_enabled %}AI o'chirilgan{% else %}AI {{ conv.paused_until|gacha }} gacha jim{% endif %}</div></div>
+      <form method="post" action="/dialog/{{ conv.id|urlencode }}/ai" data-live-form>
+        <input type="hidden" name="holat" value="{{ 'ochir' if active else 'yoq' }}">
+        <button class="btn sm {{ 'ghost' if active }}">{{ icon('hand' if active else 'bot') }}<span>{{ "AI'ni to'xtatish" if active else "AI'ni yoqish" }}</span></button></form>
+      <button type="button" class="btn quiet icon info-btn" data-toggle-info aria-expanded="false" aria-controls="mijoz" aria-label="Mijoz haqida">{{ icon('panel') }}</button>
+    </header>
+
+    <div class="msgs" data-chat data-live="msgs" tabindex="0" aria-label="Xabarlar">
+      {% for g in items %}{% if g.kind == 'time' %}<div class="time-sep num">{{ g.text }}</div>
+      {% else %}<div class="grp {{ g.kind }}">
+        {% if g.kind == 'user' %}{{ avatar(title(conv), (title(conv)|string)|rang, 'round xs') }}{% endif %}
+        <div class="col">
+        {% for m in g['items'] %}
+          {% if m.source == 'comment' and g.kind != 'user' %}<div class="note">Kommentiga javoban Direct'ga yozildi</div>{% elif m.source == 'followup' %}<div class="note">Eslatma</div>{% elif m.source == 'xotira' %}<div class="note">Siz bergan javob yetkazildi</div>{% endif %}
+          {% for n in m.notes %}{% if m.body or 'yubordi' not in n %}<div class="note">{{ n }}</div>{% else %}<div class="msg media" title="{{ m.at|vaqt }}">{{ icon('image', 'sm') }}{{ n }}</div>{% endif %}{% endfor %}
+          {% if m.body %}<div class="msg" title="{{ m.at|vaqt }}">{{ m.body|urlize(42, target='_blank', rel='noopener noreferrer') }}</div>{% endif %}
+        {% endfor %}
+        {% if g.kind != 'user' %}<div class="by num">{{ 'AI' if g.kind == 'assistant' else 'Siz' }}, {{ g.at|vaqt('%H:%M') }}</div>{% endif %}
+        </div></div>{% endif %}
+      {% else %}{{ empty('chat', "Xabar yo'q") }}{% endfor %}
+      {% if conv.reply_due and active %}<div class="time-sep">AI javob tayyorlamoqda</div>{% endif %}
+    </div>
+
+    {% if can_write %}
+    <form method="post" action="/dialog/{{ conv.id|urlencode }}/yuborish" class="composer" data-live-form data-bubble="operator">
+      <textarea name="matn" rows="1" required placeholder="{{ ('@' ~ cur.ig_username) if cur.ig_username else cur.name }} nomidan yozing" aria-label="Xabar matni" data-enter-send></textarea>
+      <button class="btn icon round" aria-label="Yuborish">{{ icon('send') }}</button></form>
+    <p class="composer-hint">Siz yozsangiz, AI bu suhbatda vaqtincha jim turadi.</p>
+    {% else %}
+    <div class="composer closed">{{ icon('lock') }}<span class="grow">Mijozning oxirgi Direct xabaridan 24 soatcha o'tgan. Instagram bu yerdan yozishga ruxsat bermaydi.</span>
+      {% if conv.username %}<a class="btn sm ghost" href="https://ig.me/m/{{ conv.username }}" target="_blank" rel="noopener">Instagram'da ochish</a>{% endif %}</div>
+    {% endif %}
+  </section>
+
+  <aside class="about" id="mijoz" aria-label="Mijoz haqida">
+    <div data-live="about">
+    <div class="about-top">{{ avatar(title(conv), (title(conv)|string)|rang, 'round xl') }}
+      <div class="strong">{{ conv.name or title(conv) }}</div>
+      {% if conv.username %}<a class="small link" href="https://instagram.com/{{ conv.username }}" target="_blank" rel="noopener">@{{ conv.username }}{{ icon('external', 'sm') }}</a>{% endif %}
+      {% if conv.handoff_sent and not active %}<span class="badge warn">{{ icon('hand') }}operatorga uzatilgan</span>{% endif %}</div>
+    <dl class="facts">
+      <div><dt>Telefon</dt><dd class="num">{% if conv.phone %}<a class="link" href="tel:{{ conv.phone }}">{{ conv.phone }}</a> <button type="button" class="btn quiet sm" data-copy="{{ conv.phone }}" aria-label="Raqamdan nusxa olish">{{ icon('copy') }}<span>Nusxa</span></button>{% else %}<span class="faint">Hali qoldirmagan</span>{% endif %}</dd></div>
+      {% for k, label in [('interest', 'Qiziqishi'), ('for_whom', 'Kim uchun'), ('region', 'Viloyat'), ('summary', 'Xulosa')] %}{% if conv.lead_data[k] %}
+      <div><dt>{{ label }}</dt><dd>{{ conv.lead_data[k] }}</dd></div>{% endif %}{% endfor %}
+      <div><dt>Qaysi profilga yozgan</dt><dd>{{ cur.name }}{% if cur.ig_username %} <span class="faint">@{{ cur.ig_username }}</span>{% endif %}</dd></div>
+    </dl>
+    </div>
+  </aside>
+  {% else %}
+  <section class="talk none">{{ empty('chat', 'Suhbatni tanlang', "Chapdagi ro'yxatdan mijozni bosing: yozishma va mijoz ma'lumoti shu yerda ochiladi.") }}</section>
+  {% endif %}
+</div>
+{% endblock %}

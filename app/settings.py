@@ -30,7 +30,8 @@ _load_dotenv(ROOT / ".env")
 @dataclass
 class Env:
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
-    claude_model: str = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
+    claude_model: str = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")              # Direct javoblari, eslatmalar
+    claude_model_light: str = os.getenv("CLAUDE_MODEL_LIGHT", "claude-haiku-5-5")  # komment tasnifi, saytdan mahsulot
     claude_effort: str = os.getenv("CLAUDE_EFFORT", "low")
     # Meta ilovasi — barcha Instagram profillar uchun bitta
     ig_app_id: str = os.getenv("IG_APP_ID", "")                       # «Instagram bilan ulash» tugmasi uchun

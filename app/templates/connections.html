@@ -2,10 +2,11 @@
 {% block title %}Ulanishlar{% endblock %}
 {% block body %}
 <header class="page-head"><div><h1>Ulanishlar</h1><p>Kalitlar shu yerda kiritiladi, fayl tahrirlash shart emas. Maxfiy maydonni bo'sh qoldirsangiz, eskisi saqlanib qoladi.</p></div></header>
+<nav class="jump" aria-label="Sahifa bo'limlari"><a href="#claude">Claude</a><a href="#telegram">Telegram</a><a href="#instagram">Instagram</a></nav>
 
 <section class="card" id="claude" aria-labelledby="claude-h">
   <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('brain') }}</span><div><h2 id="claude-h">Claude (AI)</h2><p class="sub">Agent mijozlarga shu orqali javob yozadi.</p></div></div>
-  {% if setup.claude %}<span class="badge ok"><span class="dot ok"></span>ulangan, {{ env.claude_model }}</span>{% else %}<span class="badge warn">kalit kerak</span>{% endif %}</div>
+  {% if setup.claude_problem %}<span class="badge danger">{{ icon('alert') }}xato</span>{% elif setup.claude %}<span class="badge ok"><span class="dot ok"></span>ulangan, {{ env.claude_model }}</span>{% else %}<span class="badge warn">kalit kerak</span>{% endif %}</div>
   <form method="post" action="/ulanishlar" class="row nowrap">
     <input type="password" name="anthropic_api_key" aria-label="Claude API kaliti" placeholder="{{ mask(env.anthropic_api_key) or 'sk-ant-…  (console.anthropic.com, API Keys)' }}" autocomplete="off">
     <button class="btn">Saqlash</button>

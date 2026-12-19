@@ -3,15 +3,15 @@
 {% block body %}
 {% set connected = acc.ig_user_id and acc.ig_token %}
 {% set group_icons = {'Agent': 'bot', 'Direct va sotuv': 'chat', 'Kommentlar': 'comment', 'Eslatma va xotira': 'clock', 'Test rejimi': 'flask'} %}
-<a class="back" href="/profillar">{{ icon('arrow-left', 'sm') }}Profillar</a>
 <header class="page-head">
-  <div class="head-id">{{ avatar(acc.name, 0, 'xl') }}
+  <div class="head-id">{{ avatar(acc.name, acc.id, 'xl') }}
     <div><h1>{{ acc.name }}</h1><p class="num">{% if connected %}@{{ acc.ig_username }}, {% endif %}{{ products|length }} ta mahsulot, {{ 'yoqilgan' if acc.active else "o'chirilgan" }}</p></div></div>
   <div class="row"><a class="btn ghost" href="/sinash?profil={{ acc.id }}">{{ icon('play') }}Sinash</a>
     <a class="btn" href="/instagram/ulash?profil={{ acc.id }}">{{ icon('insta') }}{{ 'Qayta ulash' if connected else 'Instagram bilan ulash' }}</a></div>
 </header>
+<nav class="jump" aria-label="Sahifa bo'limlari"><a href="#sozlamalar">Agent ishi</a><a href="#biznes">Biznes haqida</a><a href="#asosiy">Asosiy</a><a href="#instagram">Instagram</a><a href="#tarix">Eski yozishmalar</a><a href="#mahsulotlar">Mahsulotlar</a></nav>
 
-<section class="card" aria-labelledby="ig-h">
+{% macro link_cards() %}<section class="card" id="instagram" aria-labelledby="ig-h">
   <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('insta') }}</span><div><h2 id="ig-h">Instagram</h2><p class="sub">Chrome'da kerakli akkauntga kiring, «Instagram bilan ulash» tugmasini bosing va «Ruxsat berish»ni tanlang.</p></div></div>
   {% if connected %}<span class="badge ok"><span class="dot ok"></span>@{{ acc.ig_username }} ulangan</span>{% else %}<span class="badge warn">ulanmagan</span>{% endif %}</div>
   {% if not setup.instagram_app %}<div class="alert warn" style="margin:0 0 12px">{{ icon('alert') }}<div>Avval <a class="strong" href="/ulanishlar#instagram">Ulanishlar, Instagram</a> bo'limida Meta ilovasi ma'lumotlarini kiriting.</div></div>{% endif %}
@@ -32,10 +32,11 @@
     {% if history.maslahatlar %}<div class="stack" style="margin-top:14px;gap:8px">{% for t in history.maslahatlar %}<div class="small row nowrap" style="align-items:flex-start;gap:9px"><span style="color:var(--warn);margin-top:2px">{{ icon('bulb', 'sm') }}</span><span>{{ t }}</span></div>{% endfor %}</div>{% endif %}
   {% elif not connected %}<p class="small muted">Instagram ulangach shu tugma ishlaydi.</p>{% endif %}
 </section>
-
-<form method="post" action="/profil/{{ acc.id }}/sozlamalar" class="card" id="sozlamalar">
+{% endmacro %}
+{% if not connected %}{{ link_cards() }}{% endif %}
+<form method="post" action="/profil/{{ acc.id }}/sozlamalar" class="card" id="sozlamalar" data-guard>
   <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('sliders') }}</span><div><h2>Agent qanday ishlaydi</h2><p class="sub">Yoqing yoki o'chiring, o'zgarish saqlangach darhol kuchga kiradi.</p></div></div><button class="btn sm">Saqlash</button></div>
-  <div class="grid g2" style="gap:16px;align-items:start">
+  <div class="setting-cols">
   {% for group, items in groups %}
   <div class="setting-group">
     <div class="gt">{{ icon(group_icons.get(group, 'sliders')) }}{{ group }}</div>
@@ -55,8 +56,12 @@
   </div>
 </form>
 
-<form method="post" action="/profil/{{ acc.id }}">
-<section class="card" aria-labelledby="main-h">
+<form method="post" action="/profil/{{ acc.id }}" data-guard>
+<section class="card" id="biznes" aria-labelledby="biz-h">
+  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('file') }}</span><div><h2 id="biz-h">Biznes haqida</h2><p class="sub">Yetkazish, to'lov, qoidalar, taqiqlar. Mahsulot va narxlar «Mahsulotlar» bo'limida turadi.</p></div></div><button class="btn sm">Saqlash</button></div>
+  <textarea name="business_text" rows="14" aria-labelledby="biz-h">{{ acc.business_text or '' }}</textarea>
+</section>
+<section class="card" id="asosiy" aria-labelledby="main-h">
   <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('user') }}</span><div><h2 id="main-h">Asosiy</h2></div></div><button class="btn sm">Saqlash</button></div>
   <div class="grid g2" style="gap:16px">
     <div class="field tight"><label for="a-name">Nomi</label><input id="a-name" type="text" name="name" value="{{ acc.name }}" required></div>
@@ -76,20 +81,18 @@
       <div class="field tight"><label for="a-id">Akkaunt ID</label><input id="a-id" type="text" name="ig_user_id" value="{{ acc.ig_user_id or '' }}"></div>
     </div></details>
 </section>
-<section class="card" aria-labelledby="biz-h">
-  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('file') }}</span><div><h2 id="biz-h">Biznes haqida</h2><p class="sub">Yetkazish, to'lov, qoidalar, taqiqlar. Mahsulot va narxlar «Mahsulotlar» bo'limida turadi.</p></div></div><button class="btn sm">Saqlash</button></div>
-  <textarea name="business_text" rows="14" aria-labelledby="biz-h">{{ acc.business_text or '' }}</textarea>
-</section>
 <details class="card"><summary>Kengaytirilgan sozlamalar (YAML matni)</summary>
   <textarea name="settings_yaml" rows="22" class="mono" aria-label="YAML sozlamalar">{{ acc.settings_yaml or '' }}</textarea>
   <button class="btn sm" style="margin-top:12px">Saqlash</button>
 </details>
 </form>
 
-<section class="card flush" aria-labelledby="pp-h">
+{% if connected %}{{ link_cards() }}{% endif %}
+
+<section class="card flush" id="mahsulotlar" aria-labelledby="pp-h">
   <div class="card-head pad"><div><h2 id="pp-h">Bu profil sotadigan mahsulotlar</h2><p class="sub">Kategoriyalar bo'yicha katalogdan olinadi.</p></div><a class="btn sm ghost" href="/mahsulotlar">Katalog{{ icon('arrow-right') }}</a></div>
   {% for p in products[:12] %}
-  <a class="list-row" href="/mahsulot/{{ p.id }}">{% if p.image_url %}<img class="thumb" src="{{ p.image_url }}" alt="" loading="lazy">{% else %}<div class="thumb"></div>{% endif %}
+  <a class="list-row" href="/mahsulot/{{ p.id }}">{% if p.image_url %}<img class="thumb" src="{{ p.image_url }}" alt="" loading="lazy">{% else %}<div class="thumb">{{ icon('box') }}</div>{% endif %}
     <div class="grow"><div class="strong ellipsis">{{ p.name }}</div><div class="small muted">{{ p.category }}</div></div>
     <div class="price">{{ '{:,}'.format(p.price).replace(',', ' ') ~ " so'm" if p.price else '—' }}</div></a>
   {% else %}{{ empty('box', "Mahsulot yo'q", "Kategoriyalarga mos mahsulot topilmadi. Yuqoridagi kategoriyalarni tekshiring.") }}{% endfor %}

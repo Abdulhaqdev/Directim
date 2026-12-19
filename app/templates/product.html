@@ -4,7 +4,7 @@
 <a class="back" href="/mahsulotlar">{{ icon('arrow-left', 'sm') }}Mahsulotlar</a>
 <header class="page-head"><div><h1>{{ p.name or 'Yangi mahsulot' }}</h1>
   {% if p.source_url %}<p><a class="row" style="display:inline-flex;gap:5px;color:var(--brand)" href="{{ p.source_url }}" target="_blank" rel="noopener">Saytda ochish{{ icon('external', 'sm') }}</a></p>{% endif %}</div></header>
-<form method="post" action="/mahsulot/{{ p.id }}">
+<form method="post" action="/mahsulot/{{ p.id }}" data-guard>
 <div class="split side-r">
   <div class="card" style="margin:0">
     <div class="grid g2" style="gap:16px">

@@ -1,16 +1,15 @@
 {% extends "base.html" %}{% from "_icons.html" import icon %}{% from "_ui.html" import empty %}
 {% block title %}Xotira{% endblock %}
 {% block body %}
-<header class="page-head"><div><h1>Xotira</h1><p>Siz bergan javoblar. Shu savol yana kelsa, agent o'zi shu javobni beradi.</p></div></header>
+<header class="page-head"><div><h1>Xotira</h1><p>{{ cur.name if cur else 'Agent' }} uchun bergan javoblaringiz. Shu savol yana kelsa, agent o'zi javob beradi.</p></div></header>
 {% macro form(m) %}
 <form method="post" action="/xotira/{{ m.id if m else 0 }}">
   <div class="grid g2" style="gap:16px">
     <div class="field tight"><label for="m-q-{{ m.id if m else 0 }}">Savol</label><input id="m-q-{{ m.id if m else 0 }}" type="text" name="question" value="{{ m.question if m else '' }}" required></div>
     <div class="field tight"><label for="m-a-{{ m.id if m else 0 }}">Javob</label><input id="m-a-{{ m.id if m else 0 }}" type="text" name="answer" value="{{ m.answer if m else '' }}" required></div>
     <div class="field tight"><label for="m-p-{{ m.id if m else 0 }}">Qaysi profil uchun</label><select id="m-p-{{ m.id if m else 0 }}" name="account_id"><option value="">Barcha profillar</option>
-      {% for a in accounts %}<option value="{{ a.id }}" {{ 'selected' if m and m.account_id==a.id }}>{{ a.name }}</option>{% endfor %}</select></div>
-    <div class="field tight"><label for="m-r-{{ m.id if m else 0 }}">Mahsulot</label><select id="m-r-{{ m.id if m else 0 }}" name="product_id"><option value="">Umumiy savol</option>
-      {% for p in products %}<option value="{{ p.id }}" {{ 'selected' if m and m.product_id==p.id }}>{{ p.name[:60] }}</option>{% endfor %}</select></div>
+      {% for a in accounts %}<option value="{{ a.id }}" {{ 'selected' if (m and m.account_id==a.id) or (not m and cur and a.id==cur.id) }}>{{ a.name }}</option>{% endfor %}</select></div>
+    <div class="field tight"><label for="m-r-{{ m.id if m else 0 }}">Mahsulot</label><select id="m-r-{{ m.id if m else 0 }}" name="product_id" data-products><option value="">Umumiy savol</option>{% if m and m.product_id %}<option value="{{ m.product_id }}" selected>{{ (m.product_name or '')[:60] }}</option>{% endif %}</select></div>
   </div>
   <div class="form-actions" style="margin-top:16px"><button class="btn sm" name="amal" value="saqlash">Saqlash</button>{% if m %}<button class="btn sm danger" name="amal" value="ochirish" data-confirm="Bu javobni xotiradan o'chirasizmi?">{{ icon('trash') }}O'chirish</button><span class="small faint">{{ {'telegram':"Telegram'dan",'panel':'paneldan','morechat':"Morechat'dan"}.get(m.source, m.source) }}</span>{% endif %}</div>
 </form>{% endmacro %}
@@ -19,8 +18,9 @@
   {% for m in memory %}
   <details><summary style="padding:14px 20px">
     <div class="row between nowrap grow" style="align-items:flex-start"><div style="min-width:0"><div class="strong" style="color:var(--ink)">{{ m.question }}</div><div class="small muted" style="font-weight:400">{{ m.answer }}</div></div>
-    <div class="row nowrap" style="flex:none">{% if m.product_name %}<span class="badge info">{{ m.product_name[:24] }}</span>{% endif %}<span class="badge">{{ m.account_name or 'hammasi' }}</span></div></div></summary>
+    <div class="row nowrap" style="flex:none">{% if m.product_name %}<span class="badge info">{{ m.product_name[:24] }}</span>{% endif %}{% if not m.account_id %}<span class="badge">barcha profillar</span>{% endif %}</div></div></summary>
     <div style="padding:4px 20px 20px 42px">{{ form(m) }}</div></details>
   {% else %}{{ empty('brain', "Xotira bo'sh", "Agent bilmagan savolga javob bersangiz, u shu yerda saqlanadi.") }}{% endfor %}
 </section>
+<template id="mahsulotlar-royxati">{% for p in products %}<option value="{{ p.id }}">{{ p.name[:60] }}</option>{% endfor %}</template>
 {% endblock %}

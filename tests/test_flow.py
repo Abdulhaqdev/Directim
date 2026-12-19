@@ -63,6 +63,14 @@ class FakeTG:
 
     def __init__(self):
         self.sent = []  # (chat, text, reply_to)
+        self.migrations = {}
+
+    def resolve(self, chat_id=None):
+        chat = str(chat_id or self.default_chat_id)
+        return self.migrations.get(chat, chat)
+
+    def ready(self, chat_id=None):
+        return True
 
     async def send(self, text, chat_id=None, reply_to=None, buttons=None):
         self.sent.append((chat_id or self.default_chat_id, text, reply_to))
@@ -84,6 +92,9 @@ class FakeTG:
 
 
 class FakeAI:
+    unavailable = True  # None qaytarsa — xizmat ishlamayapti deb hisoblanadi
+    last_error = ""
+
     def __init__(self):
         self.dm_queue: list[DMResult] = []
         self.comment_queue: list[CommentResult] = []
@@ -1284,3 +1295,17 @@ def test_privacy_pages_are_public():
     assert r.status_code == 200 and "Data Deletion" in r.text
     main.env.contact_email = ""
     assert "Instagram" in client.get("/data-deletion").text
+
+
+def test_trivial_comment_skips_ai():
+    from app.logic import trivial_comment
+    assert trivial_comment("😍😍😍") and trivial_comment("👍👍 !!") and trivial_comment("@ali_77 @vali")
+    assert not trivial_comment("+") and not trivial_comment("+++")
+    assert not trivial_comment("Нархи") and not trivial_comment("narxi?") and not trivial_comment("@ali olasizmi")
+
+
+def test_post_caption_is_trimmed():
+    from app.ai import POST_CAPTION_CHARS
+    k = build_knowledge("x", [], [], [{"id": "1", "caption": "a" * 1000}])
+    assert "a" * POST_CAPTION_CHARS in k and "a" * (POST_CAPTION_CHARS + 1) not in k
+    assert "postlari" not in build_knowledge("x", [], [], [])

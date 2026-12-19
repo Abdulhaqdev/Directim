@@ -116,6 +116,13 @@ CREATE TABLE IF NOT EXISTS gaps (
     UNIQUE(account_id, question)
 );
 CREATE TABLE IF NOT EXISTS gap_waiters (gap_id INTEGER, conv_id TEXT, PRIMARY KEY(gap_id, conv_id));
+CREATE TABLE IF NOT EXISTS tg_outbox (        -- Telegram'ga yetib bormagan muhim xabarlar (keyin qayta yuboriladi)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER,
+    text TEXT,
+    buttons TEXT,
+    created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS sent_mids (mid TEXT PRIMARY KEY, created_at TEXT);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,6 +171,8 @@ class DB:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        # SQLite'ning lower() funksiyasi kirill harflarini o'zgartirmaydi — qidiruv uchun o'zimizniki
+        self.conn.create_function("kichik", 1, lambda t: (t or "").lower(), deterministic=True)
         self.lock = threading.Lock()
         with self.lock:
             self.conn.executescript(SCHEMA)
@@ -173,7 +182,12 @@ class DB:
                 self.conn.execute("ALTER TABLE leads ADD COLUMN tg_sent INTEGER DEFAULT 1")
             for table, col, typ in (("leads", "status", "TEXT DEFAULT 'yangi'"), ("leads", "closed_at", "TEXT"),
                                     ("leads", "closed_by", "TEXT"), ("leads", "tg_chat_id", "TEXT"),
-                                    ("leads", "tg_message_id", "INTEGER"), ("gaps", "remind_at", "TEXT")):
+                                    ("leads", "tg_message_id", "INTEGER"), ("gaps", "remind_at", "TEXT"),
+                                    # mijoz javob kutmoqda (AI javob berishi bilan bo'shaydi) va muvaffaqiyatsiz urinishlar soni
+                                    ("conversations", "reply_due", "TEXT"), ("conversations", "reply_tries", "INTEGER DEFAULT 0"),
+                                    ("comments", "tries", "INTEGER DEFAULT 0"),
+                                    # panelda hali ochilmagan yangi xabar bor
+                                    ("conversations", "unread", "INTEGER DEFAULT 0")):
                 existing = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
                 if col not in existing:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
@@ -181,6 +195,9 @@ class DB:
             for col, typ in (("old_price", "INTEGER"), ("image_url", "TEXT"), ("source_url", "TEXT")):
                 if col not in pcols:
                     self.conn.execute(f"ALTER TABLE products ADD COLUMN {col} {typ}")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(conv_id, created_at, id)")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_conv_due ON conversations(reply_due) WHERE reply_due IS NOT NULL")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_comments_failed ON comments(created_at) WHERE category='?'")
             self.conn.commit()
 
     def _exec(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
@@ -354,10 +371,12 @@ class DB:
             rows = [r for r in rows if r["product_id"] is None or r["product_id"] in product_ids]
         return rows
 
-    def list_memory(self) -> list[dict]:
+    def list_memory(self, account_id: int | None = None) -> list[dict]:
+        """account_id berilsa — shu profilning va hamma uchun umumiy javoblar."""
+        where, args = ("WHERE m.account_id=? OR m.account_id IS NULL ", (account_id,)) if account_id else ("", ())
         return self._all(
             "SELECT m.*, p.name AS product_name, a.name AS account_name FROM memory m "
-            "LEFT JOIN products p ON p.id=m.product_id LEFT JOIN accounts a ON a.id=m.account_id ORDER BY m.id DESC"
+            f"LEFT JOIN products p ON p.id=m.product_id LEFT JOIN accounts a ON a.id=m.account_id {where}ORDER BY m.id DESC", args
         )
 
     # --- dialoglar ---
@@ -391,14 +410,50 @@ class DB:
         cols = ", ".join(f"{k}=?" for k in fields)
         self._exec(f"UPDATE conversations SET {cols} WHERE id=?", (*fields.values(), conv_id))
 
-    def list_convs(self, account_id: int | None = None, limit: int = 200) -> list[dict]:
-        where, args = ("WHERE c.account_id=?", (account_id,)) if account_id else ("", ())
+    # Operator hali javob bermagan. 7 kundan keyin Instagram baribir yozishga ruxsat bermaydi.
+    # Operator pauzasi tugab, keyin yana javob ketgan bo'lsa — hal bo'lgan.
+    _NEEDS_OPERATOR = (
+        "(c.handoff_sent=1 AND c.last_user_at>=:week "
+        "AND NOT (c.paused_until IS NOT NULL AND c.paused_until<COALESCE(c.last_bot_at, '')) "
+        "AND NOT EXISTS (SELECT 1 FROM messages o WHERE o.conv_id=c.id AND o.role='operator' AND o.created_at>=c.last_user_at))")
+
+    def list_convs(self, account_id: int | None = None, limit: int = 200, q: str = "", filtr: str = "") -> list[dict]:
+        """Dialoglar, oxirgi xabari yangisi tepada. filtr: yangi | operator | lid."""
+        args: dict = {"week": iso(now() - timedelta(days=7)), "limit": limit}
+        where = ["1=1"]
+        if account_id:
+            where.append("c.account_id=:account")
+            args["account"] = account_id
+        where += {"yangi": ["c.unread=1"], "operator": [self._NEEDS_OPERATOR], "lid": ["COALESCE(c.phone, '')<>''"]}.get(filtr, [])
+        q = q.strip().lstrip("@")
+        if q:
+            args["q"] = q
+            match = ["instr(kichik(c.username), kichik(:q))>0", "instr(kichik(c.name), kichik(:q))>0",
+                     "EXISTS (SELECT 1 FROM messages s WHERE s.conv_id=c.id AND instr(kichik(s.text), kichik(:q))>0)"]
+            digits = "".join(ch for ch in q if ch.isdigit())
+            if len(digits) >= 3 and not any(ch.isalpha() for ch in q):
+                args["digits"] = digits
+                match.append("instr(COALESCE(c.phone, ''), :digits)>0")
+            where.append(f"({' OR '.join(match)})")
         return self._all(
-            "SELECT c.*, a.name AS account_name, "
-            "(SELECT text FROM messages m WHERE m.conv_id=c.id ORDER BY id DESC LIMIT 1) AS last_text "
-            f"FROM conversations c LEFT JOIN accounts a ON a.id=c.account_id {where} ORDER BY c.updated_at DESC LIMIT ?",
-            (*args, limit),
-        )
+            f"SELECT c.*, a.name AS account_name, m.text AS last_text, m.role AS last_role, m.created_at AS last_at, "
+            f"{self._NEEDS_OPERATOR} AS needs_operator FROM conversations c LEFT JOIN accounts a ON a.id=c.account_id "
+            "LEFT JOIN messages m ON m.id=(SELECT id FROM messages x WHERE x.conv_id=c.id ORDER BY x.created_at DESC, x.id DESC LIMIT 1) "
+            f"WHERE {' AND '.join(where)} ORDER BY COALESCE(m.created_at, c.updated_at) DESC, m.id DESC LIMIT :limit", args)
+
+    def mark_seen(self, conv_id: str) -> None:
+        self._exec("UPDATE conversations SET unread=0 WHERE id=? AND unread=1", (conv_id,))
+
+    def attention(self) -> dict[int, dict]:
+        """Har bir profilda egasini kutayotgan ishlar: {profil: {"operator": n, "savol": n}}."""
+        out: dict[int, dict] = {}
+        for key, rows in (
+            ("operator", self._all(f"SELECT c.account_id AS a, COUNT(*) AS n FROM conversations c WHERE {self._NEEDS_OPERATOR} GROUP BY 1",
+                                   {"week": iso(now() - timedelta(days=7))})),
+            ("savol", self._all("SELECT account_id AS a, COUNT(*) AS n FROM gaps WHERE status IN ('kutilmoqda','taklif') GROUP BY 1"))):
+            for r in rows:
+                out.setdefault(r["a"], {"operator": 0, "savol": 0})[key] = r["n"]
+        return out
 
     # --- xabarlar ---
     def add_message(self, conv_id: str, role: str, text: str, source: str = "dm", mid: str | None = None,
@@ -411,9 +466,12 @@ class DB:
         if created_at is None:
             stamp = "last_user_at" if role == "user" else "last_bot_at"
             self._exec(f"UPDATE conversations SET {stamp}=?, updated_at=? WHERE id=?", (iso(), iso(), conv_id))
+            if role != "assistant":  # operator yozgan bo'lsa — suhbatni ko'rgan
+                self._exec("UPDATE conversations SET unread=? WHERE id=?", (1 if role == "user" else 0, conv_id))
 
     def history(self, conv_id: str, limit: int = 40) -> list[dict]:
-        rows = self._all("SELECT * FROM messages WHERE conv_id=? ORDER BY id DESC LIMIT ?", (conv_id, limit))
+        # Vaqt bo'yicha: tarixdan import qilingan eski xabarlarning id'si yangi xabarlarnikidan katta bo'ladi
+        rows = self._all("SELECT * FROM messages WHERE conv_id=? ORDER BY created_at DESC, id DESC LIMIT ?", (conv_id, limit))
         return list(reversed(rows))
 
     def last_dm_user_at(self, conv_id: str) -> str | None:
@@ -424,6 +482,42 @@ class DB:
 
     def has_mid(self, mid: str) -> bool:
         return self._one("SELECT 1 AS x FROM messages WHERE mid=?", (mid,)) is not None
+
+    def has_same_message(self, conv_id: str, ours: bool, text: str, at: str | None, minutes: int = 2) -> bool:
+        """Shu tomon shu paytda shu matnni yozganmi (Facebook login'da bitta xabarning mid'lari har xil bo'ladi)."""
+        moment = parse_iso(at)
+        if not moment:
+            return False
+        roles = "('assistant','operator')" if ours else "('user')"
+        return self._one(f"SELECT 1 AS x FROM messages WHERE conv_id=? AND role IN {roles} AND created_at BETWEEN ? AND ? "
+                         "AND instr(text, ?)>0 LIMIT 1",
+                         (conv_id, iso(moment - timedelta(minutes=minutes)), iso(moment + timedelta(minutes=minutes)), text)) is not None
+
+    # --- javob kutayotgan mijozlar ---
+    def due_replies(self, before: str, limit: int = 50) -> list[dict]:
+        """Javobsiz qolgan dialoglar. Ko'p urinilganlari oxirida — bittasi qolganlarini to'sib qo'ymaydi."""
+        return self._all("SELECT id FROM conversations WHERE reply_due IS NOT NULL AND reply_due<=? "
+                         "ORDER BY reply_tries, reply_due LIMIT ?", (before, limit))
+
+    def failed_comments(self, since: str, max_tries: int, limit: int = 20) -> list[dict]:
+        return self._all("SELECT * FROM comments WHERE category='?' AND created_at>=? AND COALESCE(tries, 0)<? "
+                         "ORDER BY tries, created_at LIMIT ?", (since, max_tries, limit))
+
+    # --- Telegram navbati ---
+    def add_outbox(self, account_id: int, text: str, buttons: list | None) -> None:
+        self._exec("INSERT INTO tg_outbox(account_id, text, buttons, created_at) VALUES (?,?,?,?)",
+                   (account_id, text, json.dumps(buttons, ensure_ascii=False), iso()))
+
+    def outbox(self, since: str, limit: int = 20) -> list[dict]:
+        """Yuborilmagan xabarlar. since'dan eskilari (endi foydasiz) o'chiriladi."""
+        self._exec("DELETE FROM tg_outbox WHERE created_at<?", (since,))
+        rows = self._all("SELECT * FROM tg_outbox ORDER BY id LIMIT ?", (limit,))
+        for r in rows:
+            r["buttons"] = json.loads(r["buttons"] or "null")
+        return rows
+
+    def delete_outbox(self, outbox_id: int) -> None:
+        self._exec("DELETE FROM tg_outbox WHERE id=?", (outbox_id,))
 
     def remember_sent(self, mid: str | None) -> None:
         if mid:
@@ -469,7 +563,7 @@ class DB:
         return int(cur.lastrowid)
 
     def unsent_leads(self) -> list[dict]:
-        rows = self._all("SELECT * FROM leads WHERE tg_sent=0 ORDER BY id LIMIT 20")
+        rows = self._all("SELECT * FROM leads WHERE tg_sent=0 ORDER BY id")
         for r in rows:
             r["data"] = json.loads(r.get("data") or "{}")
         return rows
@@ -567,7 +661,7 @@ class DB:
             "SELECT text FROM messages WHERE conv_id=? AND role='user' AND id>? ORDER BY id", (conv_id, after_id))]
 
     def last_message_role(self, conv_id: str) -> str | None:
-        row = self._one("SELECT role FROM messages WHERE conv_id=? ORDER BY id DESC LIMIT 1", (conv_id,))
+        row = self._one("SELECT role FROM messages WHERE conv_id=? ORDER BY created_at DESC, id DESC LIMIT 1", (conv_id,))
         return row["role"] if row else None
 
     def add_suggestion(self, account_id: int, question: str, answer: str, product_id: int | None) -> bool:
@@ -612,8 +706,9 @@ class DB:
             })
         return out
 
-    def followup_candidates(self) -> list[dict]:
+    def followup_candidates(self, since: str) -> list[dict]:
+        """since — Instagram yozishga ruxsat beradigan oynaning boshi (undan eski dialoglar tekshirilmaydi)."""
         return self._all(
             "SELECT * FROM conversations WHERE ai_enabled=1 AND handoff_sent=0 AND (phone IS NULL OR phone='') "
-            "AND last_bot_at IS NOT NULL AND last_user_at IS NOT NULL AND last_bot_at > last_user_at"
+            "AND last_bot_at IS NOT NULL AND last_user_at>=? AND last_bot_at > last_user_at", (since,)
         )

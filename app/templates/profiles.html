@@ -2,14 +2,14 @@
 {% block title %}Profillar{% endblock %}
 {% block body %}
 <header class="page-head">
-  <div><h1>Profillar</h1><p>Har bir Instagram alohida agent: o'z mahsulotlari, biznes matni va Telegram guruhi bor.</p></div>
+  <div><h1>Profillar</h1><p>Har bir Instagram alohida agent: suhbatlari, mahsulotlari, biznes matni va Telegram guruhi boshqalarnikiga aralashmaydi.</p></div>
   <a class="btn" href="/instagram/ulash?profil=0">{{ icon('insta') }}Instagram ulash</a>
 </header>
 <div class="split">
   <section class="card flush" aria-label="Profillar ro'yxati">
     {% for a in accounts %}{% set linked = a.ig_user_id and a.ig_token %}
     <div class="profile-row">
-      <div class="who">{{ avatar(a.name, loop.index0) }}
+      <div class="who">{{ avatar(a.name, a.id) }}
         <div class="grow"><a href="/profil/{{ a.id }}" class="strong ellipsis" style="display:block">{{ a.name }}</a>
           <div class="small muted ellipsis">{% if linked %}@{{ a.ig_username }}{% else %}Instagram ulanmagan{% endif %}</div>
           <div class="small faint row" style="gap:5px;margin-top:2px">{{ icon('tag', 'sm') }}<span class="ellipsis">{{ a.categories if a.categories != '*' else 'Butun katalog' }}</span></div></div>
@@ -17,7 +17,7 @@
       </div>
       <div class="acts">
         {% if not linked %}<a class="btn sm" href="/instagram/ulash?profil={{ a.id }}">{{ icon('insta') }}Ulash</a>{% endif %}
-        <a class="btn sm ghost" href="/profil/{{ a.id }}">Sozlash</a><a class="btn sm ghost" href="/sinash?profil={{ a.id }}">Sinash</a>
+        <a class="btn sm ghost" href="/dialoglar?profil={{ a.id }}">{{ icon('chat') }}Direct</a><a class="btn sm ghost" href="/profil/{{ a.id }}">Sozlash</a>
       </div>
     </div>
     {% endfor %}

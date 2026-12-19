@@ -33,7 +33,7 @@
 
   // 3) Yuborilayotgan forma tugmasi: ikki marta bosilishidan saqlaydi (qiymati yo'qolmasligi uchun disabled qo'yilmaydi)
   document.addEventListener("submit", function (e) {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || e.target.hasAttribute("data-live-form")) return;
     var sub = e.submitter || e.target.querySelector("button:not([type=button])");
     if (sub) setTimeout(function () { sub.classList.add("busy"); }, 0);
   });
@@ -42,15 +42,15 @@
   });
 
   // 4) Xabar (alert): yopish tugmasi, muvaffaqiyat xabari o'zi yo'qoladi, URL tozalanadi
-  document.querySelectorAll(".alert[data-flash]").forEach(function (al) {
-    function close() {
-      al.classList.add("leaving");
-      setTimeout(function () { al.remove(); }, 260);
-    }
-    var x = al.querySelector(".x");
-    if (x) x.addEventListener("click", close);
-    if (al.classList.contains("ok")) setTimeout(close, 7000);
+  function closeAlert(al) {
+    al.classList.add("leaving");
+    setTimeout(function () { al.remove(); }, 260);
+  }
+  document.addEventListener("click", function (e) {
+    var x = e.target.closest(".alert[data-flash] .x");
+    if (x) closeAlert(x.closest(".alert"));
   });
+  document.querySelectorAll(".alert.ok[data-flash]").forEach(function (al) { setTimeout(closeAlert, 7000, al); });
   try {
     var u = new URL(window.location.href);
     if (u.searchParams.has("ok") || u.searchParams.has("xato")) {
@@ -59,19 +59,151 @@
     }
   } catch (e) { /* eski brauzer */ }
 
-  // 5) Chat oynasini oxirgi xabarga tushirish
-  document.querySelectorAll("[data-chat]").forEach(function (c) { c.scrollTop = c.scrollHeight; });
+  // 5) Jonli bo'laklar: [data-live] qismlari sahifani qayta yuklamasdan yangilanadi
+  var chat = document.querySelector("[data-chat]");
+  function toBottom() { if (chat) chat.scrollTop = chat.scrollHeight; }
+  toBottom();
 
-  // 6) Jadval qatori — butun qator bosiladi (ichida havola bo'lsa, o'sha ishlaydi)
+  var shown = {};  // serverdan oxirgi kelgan holat: o'zgarmagan qismga tegmaymiz (fokus va aylantirish joyi saqlanadi)
+  document.querySelectorAll("[data-live]").forEach(function (el) { shown[el.dataset.live] = el.innerHTML; });
+
+  function swap(html, force) {
+    var doc = new DOMParser().parseFromString(html, "text/html");
+    if (!doc.querySelector("main")) { window.location.reload(); return; }  // sessiya tugagan — kirish sahifasi
+    var atEnd = chat && chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+    document.querySelectorAll("[data-live]").forEach(function (el) {
+      var name = el.dataset.live, next = doc.querySelector('[data-live="' + name + '"]');
+      if (!next || (!force && (next.innerHTML === shown[name] || name === "flash"))) return;
+      if (!force && el !== chat && el.contains(document.activeElement)) return;
+      shown[name] = next.innerHTML;
+      el.innerHTML = next.innerHTML;
+    });
+    if (force || atEnd) toBottom();
+  }
+  function load(url, opts) {
+    return fetch(url, Object.assign({ credentials: "same-origin" }, opts)).then(function (r) {
+      if (!r.ok) throw new Error(r.status);
+      return r.text();
+    });
+  }
+
+  // 6) Chatda yozish: xabar darhol ko'rinadi, keyin serverdagi holat bilan almashtiriladi
+  var sending = 0;
+  function bubble(kind, text, note) {
+    var grp = document.createElement("div"), col = document.createElement("div"), msg = document.createElement("div");
+    grp.className = "grp pending " + kind; col.className = "col"; msg.className = "msg";
+    if (text === null) { msg.classList.add("typing"); msg.innerHTML = "<i></i><i></i><i></i>"; msg.setAttribute("aria-label", "Agent yozmoqda"); }
+    else msg.textContent = text;
+    col.appendChild(msg);
+    if (note) { var by = document.createElement("div"); by.className = "by"; by.textContent = note; col.appendChild(by); }
+    grp.appendChild(col); chat.appendChild(grp); toBottom();
+    return grp;
+  }
+  document.addEventListener("submit", function (e) {
+    var form = e.target.closest("form[data-live-form]");
+    if (!form || !window.fetch) return;
+    e.preventDefault();
+    if (sending) return;
+    var field = form.querySelector("textarea,input[name=matn]"), text = field ? field.value.trim() : "";
+    if (field && !text) return;
+    var body = new URLSearchParams(new FormData(form)), kind = form.dataset.bubble, mine = null, typing = null;
+    if (kind && chat) {
+      var hello = chat.querySelector(".empty"); if (hello) hello.remove();
+      mine = bubble(kind, text, kind === "operator" ? "Yuborilmoqda" : "");
+      if (form.hasAttribute("data-typing")) typing = bubble("assistant sim-assistant", null);
+    }
+    if (field && field.tagName === "TEXTAREA") { field.value = ""; grow(field); }
+    var btn = form.querySelector("button"); if (btn) btn.classList.add("busy");
+    function restore() { if (field && field.tagName === "TEXTAREA" && !field.value) { field.value = text; grow(field); } }
+    sending++;
+    load(form.action, { method: "POST", body: body }).then(function (html) {
+      swap(html, true);
+      if (mine && document.querySelector('[data-live="flash"] .alert.err[data-flash]')) restore();  // server yubora olmadi
+    }).catch(function () {
+      if (typing) typing.remove();
+      if (mine) {
+        mine.classList.remove("pending"); mine.classList.add("failed");
+        var by = mine.querySelector(".by") || mine.firstChild.appendChild(document.createElement("div"));
+        by.className = "by"; by.textContent = "Yuborilmadi. Internetni tekshirib, qayta yuboring.";
+      }
+      restore();
+    }).finally(function () {
+      sending--;
+      if (btn) btn.classList.remove("busy");
+      if (field && field.tagName === "TEXTAREA" && window.matchMedia("(hover:hover)").matches) field.focus();
+    });
+  });
+  function grow(t) {
+    if (window.CSS && CSS.supports("field-sizing", "content")) return;
+    t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px";
+  }
+  document.addEventListener("input", function (e) { if (e.target.matches("[data-enter-send]")) grow(e.target); });
+  document.addEventListener("keydown", function (e) {
+    // Telefonda Enter yangi qator ochadi, kompyuterda yuboradi (Shift+Enter — yangi qator)
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.matches("[data-enter-send]") && window.matchMedia("(hover:hover)").matches) {
+      e.preventDefault(); e.target.form.requestSubmit();
+    }
+    if (e.key === "Escape") info(false);
+  });
+
+  // 7) Suhbatlar ro'yxati: yozish bilan qidiradi; ochiq sahifa har 8 soniyada yangilanadi
+  var search = document.querySelector("[data-live-search]"), pollUrl = window.location.pathname + window.location.search, timer;
+  if (search) {
+    search.addEventListener("input", function () {
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        var u = new URL(pollUrl, window.location.origin);
+        u.searchParams.set("q", search.elements.q.value);
+        if (search.elements.filtr) u.searchParams.set("filtr", search.elements.filtr.value);
+        pollUrl = u.pathname + u.search;
+        refresh();
+      }, 250);
+    });
+    setInterval(function () { if (!document.hidden && !sending) refresh(); }, 8000);
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });
+  }
+  function refresh() {
+    var asked = pollUrl;
+    load(asked).then(function (html) { if (asked === pollUrl && !sending) swap(html, false); }).catch(function () { /* keyingi safar */ });
+  }
+
+  // 8) Mijoz haqida paneli (kichik ekranda)
+  function info(open) {
+    var box = document.querySelector(".inbox"), btn = document.querySelector("[data-toggle-info]");
+    if (!box || !btn) return;
+    box.classList.toggle("info", open); btn.setAttribute("aria-expanded", String(open));
+  }
+  document.addEventListener("click", function (e) {
+    var box = document.querySelector(".inbox.info");
+    if (e.target.closest("[data-toggle-info]")) info(!box);
+    else if (box && !e.target.closest(".about")) info(false);
+  });
+
+  // 9) Saqlanmagan o'zgarishlar yo'qolib ketmasin
+  var dirty = null;
+  document.querySelectorAll("form[data-guard]").forEach(function (f) {
+    f.addEventListener("input", function () { dirty = f; });
+    f.addEventListener("submit", function () { if (dirty === f) dirty = null; });
+  });
+  window.addEventListener("beforeunload", function (e) { if (dirty) e.preventDefault(); });
+
+  // 10) Uzun mahsulot ro'yxati faqat kerak bo'lganda to'ldiriladi (xotira sahifasi)
+  function fillProducts(sel) {
+    var src = document.getElementById("mahsulotlar-royxati");
+    if (!src || sel.dataset.full) return;
+    sel.dataset.full = "1";
+    var value = sel.value;
+    sel.replaceChildren(sel.options[0], src.content.cloneNode(true));
+    sel.value = value;
+  }
+  ["focusin", "pointerdown"].forEach(function (ev) {
+    document.addEventListener(ev, function (e) { var s = e.target.closest && e.target.closest("select[data-products]"); if (s) fillProducts(s); });
+  });
+
+  // 11) Jadval qatori — butun qator bosiladi (ichida havola bo'lsa, o'sha ishlaydi)
   document.addEventListener("click", function (e) {
     var tr = e.target.closest("tr[data-href]");
     if (!tr || e.target.closest("a,button,input,select,label")) return;
     window.location.href = tr.dataset.href;
   });
-
-  // 7) Telefonda faol bo'lim ko'rinib turishi uchun menyuni siljitish
-  var cur = document.querySelector(".nav a[aria-current=page]");
-  if (cur && cur.scrollIntoView && window.matchMedia("(max-width:860px)").matches) {
-    cur.scrollIntoView({ inline: "center", block: "nearest" });
-  }
 })();

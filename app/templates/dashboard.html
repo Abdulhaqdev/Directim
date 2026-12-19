@@ -2,7 +2,7 @@
 {% block title %}Bosh sahifa{% endblock %}
 {% block body %}
 <header class="page-head">
-  <div><h1>Bosh sahifa</h1><p>Oxirgi 24 soatda Instagram profillaringizda nima bo'ldi.</p></div>
+  <div><h1>Bosh sahifa</h1><p>Barcha Instagram profillaringizda oxirgi 24 soatda nima bo'ldi.</p></div>
   <div class="row"><a class="btn ghost" href="/sinash">{{ icon('play') }}Agentni sinash</a><a class="btn" href="/instagram/ulash?profil=0">{{ icon('insta') }}Instagram ulash</a></div>
 </header>
 
@@ -36,16 +36,36 @@
   <div class="stat"><div class="k">{{ icon('phone') }}Yangi lidlar</div><div class="n">{{ totals.lidlar }}</div><div class="d">telefon raqam qoldirganlar</div></div>
   <div class="stat"><div class="k">{{ icon('chat') }}Dialoglar</div><div class="n">{{ totals.dialoglar }}</div><div class="d">Direct'da yozganlar</div></div>
   <div class="stat"><div class="k">{{ icon('cash') }}Sotildi, 30 kun</div><div class="n">{{ sales.sotildi }}</div><div class="d">{% if sales.konversiya is not none %}{{ sales.konversiya }}% konversiya, {% endif %}{{ sales.bolmadi }} ta bo'lmadi</div></div>
-  <a class="stat" href="/savollar"><div class="k">{{ icon('help') }}Javobsiz savollar</div><div class="n {{ 'warn' if totals.javobsiz }}">{{ totals.javobsiz }}</div><div class="d">sizning javobingizni kutmoqda</div></a>
+  {% set busy = (stats|sort(attribute='javobsiz', reverse=true)|first) if stats else None %}<a class="stat" href="/savollar{% if busy %}?profil={{ busy.account.id }}{% endif %}"><div class="k">{{ icon('help') }}Javobsiz savollar</div><div class="n {{ 'warn' if totals.javobsiz }}">{{ totals.javobsiz }}</div><div class="d">sizning javobingizni kutmoqda</div></a>
+</section>
+
+<section class="card flush" aria-labelledby="prof-h">
+  <div class="card-head pad"><div><h2 id="prof-h">Profillar</h2></div><a class="btn sm quiet" href="/profillar">Hammasi{{ icon('arrow-right') }}</a></div>
+  {% for s in stats %}{% set a = s.account %}{% set linked = a.ig_user_id and a.ig_token %}
+  <div class="profile-row">
+    <div class="who">{{ avatar(a.name, a.id) }}
+      <div class="grow"><a class="strong ellipsis" style="display:block" href="/profil/{{ a.id }}">{{ a.name }}</a>
+        <div class="small muted ellipsis">{% if linked %}@{{ a.ig_username }}{% else %}Instagram ulanmagan{% endif %}</div></div>
+      {% if not a.active %}<span class="badge">o'chiq</span>{% elif linked %}<span class="badge ok"><span class="dot ok"></span>ishlayapti</span>{% else %}<span class="badge warn">ulash kerak</span>{% endif %}</div>
+    <div class="counts"><div><b>{{ s.lidlar }}</b>lid</div><div><b>{{ s.dialoglar }}</b>dialog</div><div><b>{{ s.products }}</b>mahsulot</div></div>
+    <div class="acts">
+      {% if not linked %}<a class="btn sm" href="/instagram/ulash?profil={{ a.id }}">{{ icon('insta') }}Ulash</a>{% endif %}
+      <a class="btn sm ghost" href="/dialoglar?profil={{ a.id }}">{{ icon('chat') }}Direct{% set n = attention.get(a.id, {}).operator %}{% if n %}<span class="count">{{ n }}</span>{% endif %}</a>
+      {% set g = attention.get(a.id, {}).savol %}{% if g %}<a class="btn sm ghost" href="/savollar?profil={{ a.id }}">Savollar<span class="count">{{ g }}</span></a>{% endif %}
+      <a class="btn sm ghost" href="/profil/{{ a.id }}">Sozlash</a>
+    </div>
+  </div>
+  {% endfor %}
+  <a class="plus-card" style="margin:16px 20px 20px" href="/instagram/ulash?profil=0"><span class="ic-tile">{{ icon('plus') }}</span><span><b>Yana Instagram profil ulash.</b> Kitob, bolalar, soat: har biri uchun alohida agent.</span></a>
 </section>
 
 <div class="split">
   <section class="card flush" aria-labelledby="leads-h">
     <div class="card-head pad"><div><h2 id="leads-h">Oxirgi lidlar</h2><p class="sub">Telegram guruhga ham yuborilgan</p></div></div>
     {% for l in leads %}
-    <a class="list-row" href="/dialog/{{ l.conv_id|urlencode }}">{{ avatar(l.data.name or l.phone, loop.index0, 'sm') }}
-      <div class="grow"><div class="strong num">{{ l.phone }}</div><div class="small muted ellipsis">{{ l.data.interest or 'Qiziqish aniqlanmagan' }}{% if l.data.region %}, {{ l.data.region }}{% endif %}</div></div>
-      <div class="meta-r">{% if l.status == 'sotildi' %}<span class="badge ok">{{ icon('check') }}sotildi</span>{% elif l.status == 'bolmadi' %}<span class="badge">bo'lmadi</span>{% else %}<span>{{ l.account_name }}</span>{% endif %}<span class="num">{{ l.created_at|vaqt }}</span></div></a>
+    <a class="list-row" href="/dialog/{{ l.conv_id|urlencode }}">{{ avatar(l.data.name or '#', l.phone|rang, 'sm round') }}
+      <div class="grow"><div class="strong num">{{ l.phone }}</div><div class="small muted ellipsis">{{ l.account_name }}: {{ l.data.interest or 'Qiziqish aniqlanmagan' }}{% if l.data.region %}, {{ l.data.region }}{% endif %}</div></div>
+      <div class="meta-r">{% if l.status == 'sotildi' %}<span class="badge ok">{{ icon('check') }}sotildi</span>{% elif l.status == 'bolmadi' %}<span class="badge">bo'lmadi</span>{% else %}<span class="badge info">yangi</span>{% endif %}<span class="num" title="{{ l.created_at|vaqt }}">{{ l.created_at|qachon }}</span></div></a>
     {% else %}{{ empty('inbox', "Hali lid yo'q", "Agent telefon raqam olishi bilan lid shu yerda va Telegram guruhda paydo bo'ladi.") }}{% endfor %}
   </section>
 
@@ -53,27 +73,8 @@
     <div class="card-head pad"><div><h2 id="ev-h">So'nggi voqealar</h2><p class="sub num">Katalogda {{ product_count }} ta mahsulot</p></div></div>
     {% for e in events %}
     <div class="list-row"><span class="badge {{ {'lid':'ok','xato':'danger','xotira':'info','operator':'warn'}.get(e.kind, '') }}">{{ e.kind }}</span>
-      <div class="grow small ellipsis" title="{{ e.text }}">{{ e.text }}</div><div class="small faint nowrap num">{{ e.created_at|vaqt }}</div></div>
+      <div class="grow small ellipsis" title="{{ e.text }}">{{ e.text }}</div><div class="small faint nowrap num" title="{{ e.created_at|vaqt }}">{{ e.created_at|qachon }}</div></div>
     {% else %}{{ empty('clock', "Hozircha voqea yo'q", "Dialog, lid yoki xato bo'lganda shu yerda ko'rinadi.") }}{% endfor %}
   </section>
 </div>
-
-<section class="card flush" style="margin-top:20px" aria-labelledby="prof-h">
-  <div class="card-head pad"><div><h2 id="prof-h">Profillar</h2></div><a class="btn sm quiet" href="/profillar">Hammasi{{ icon('arrow-right') }}</a></div>
-  {% for s in stats %}{% set a = s.account %}{% set linked = a.ig_user_id and a.ig_token %}
-  <div class="profile-row">
-    <div class="who">{{ avatar(a.name, loop.index0) }}
-      <div class="grow"><a class="strong ellipsis" style="display:block" href="/profil/{{ a.id }}">{{ a.name }}</a>
-        <div class="small muted ellipsis">{% if linked %}@{{ a.ig_username }}{% else %}Instagram ulanmagan{% endif %}</div></div>
-      {% if not a.active %}<span class="badge">o'chiq</span>{% elif linked %}<span class="badge ok"><span class="dot ok"></span>ishlayapti</span>{% else %}<span class="badge warn">ulash kerak</span>{% endif %}</div>
-    <div class="counts"><div><b>{{ s.lidlar }}</b>lid</div><div><b>{{ s.dialoglar }}</b>dialog</div><div><b>{{ s.products }}</b>mahsulot</div></div>
-    <div class="acts">
-      {% if not linked %}<a class="btn sm" href="/instagram/ulash?profil={{ a.id }}">{{ icon('insta') }}Ulash</a>{% endif %}
-      <a class="btn sm ghost" href="/sinash?profil={{ a.id }}">Sinash</a>
-      <a class="btn sm ghost" href="/profil/{{ a.id }}">Sozlash</a>
-    </div>
-  </div>
-  {% endfor %}
-  <a class="plus-card" style="margin:16px 20px 20px" href="/instagram/ulash?profil=0"><span class="ic-tile">{{ icon('plus') }}</span><span><b>Yana Instagram profil ulash.</b> Kitob, bolalar, soat: har biri uchun alohida agent.</span></a>
-</section>
 {% endblock %}

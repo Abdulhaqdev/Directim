@@ -222,7 +222,7 @@ class Instagram:
         try:
             data = await self._get(media_id, params={"fields": "caption,media_type,permalink,timestamp"})
         except (httpx.HTTPError, IGError):
-            data = {}
+            return {}  # vaqtinchalik xato keshlanmaydi — aks holda post matni hech qachon o'qilmaydi
         self._media_cache[media_id] = data
         return data
 

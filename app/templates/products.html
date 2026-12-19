@@ -9,7 +9,7 @@
 
 <section class="card flush" aria-label="Mahsulotlar ro'yxati">
   <div style="padding:16px 20px;border-bottom:1px solid var(--line)" class="stack">
-    <form method="get" class="row nowrap" role="search">
+    <form method="get" class="row nowrap" role="search" aria-label="Katalogdan qidirish">
       <div class="searchbox">{{ icon('search') }}<input type="search" name="q" value="{{ q }}" placeholder="Nomi bo'yicha qidirish" aria-label="Mahsulot qidirish"></div>
       {% if kategoriya %}<input type="hidden" name="kategoriya" value="{{ kategoriya }}">{% endif %}
       <button class="btn ghost">Qidirish</button>
@@ -20,16 +20,16 @@
     </div>
   </div>
   {% if products %}
-  <div class="scroll"><table>
+  <div class="scroll"><table class="tbl-cards">
     <thead><tr><th scope="col" style="width:72px"></th><th scope="col">Mahsulot</th><th scope="col">Narx</th><th scope="col">Holat</th><th scope="col">Manba</th></tr></thead>
     <tbody>
     {% for p in products %}
     <tr class="click" data-href="/mahsulot/{{ p.id }}">
-      <td>{% if p.image_url %}<img class="thumb" src="{{ p.image_url }}" alt="" loading="lazy">{% else %}<div class="thumb"></div>{% endif %}</td>
+      <td>{% if p.image_url %}<img class="thumb" src="{{ p.image_url }}" alt="" loading="lazy">{% else %}<div class="thumb">{{ icon('box') }}</div>{% endif %}</td>
       <td><a class="strong" href="/mahsulot/{{ p.id }}">{{ p.name }}</a><div class="small muted">{{ p.category }}{% if p.template %} <span class="badge info" style="margin-left:4px">shablon</span>{% endif %}</div></td>
       <td><div class="price">{{ '{:,}'.format(p.price).replace(',', ' ') ~ " so'm" if p.price else '—' }}{% if p.old_price %}<s>{{ '{:,}'.format(p.old_price).replace(',', ' ') }}</s>{% endif %}</div></td>
-      <td>{% if p.in_stock %}<span class="badge ok">bor</span>{% else %}<span class="badge warn">tugagan</span>{% endif %}</td>
-      <td class="small muted nowrap">{{ p.source[5:] if p.source and p.source.startswith('sayt:') else {'morechat':'Morechat','qolda':"qo'lda",'csv':'CSV','sheets':'Sheets'}.get(p.source, p.source or '') }}</td>
+      <td class="c-state">{% if p.in_stock %}<span class="badge ok">bor</span>{% else %}<span class="badge warn">tugagan</span>{% endif %}</td>
+      <td class="c-src small muted nowrap">{{ p.source[5:] if p.source and p.source.startswith('sayt:') else {'morechat':'Morechat','qolda':"qo'lda",'csv':'CSV','sheets':'Sheets'}.get(p.source, p.source or '') }}</td>
     </tr>
     {% endfor %}
     </tbody>

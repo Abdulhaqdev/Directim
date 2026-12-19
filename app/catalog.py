@@ -64,15 +64,16 @@ def import_csv(db: DB, text: str, source: str = "csv") -> tuple[int, list[str]]:
     delimiter = ";" if sample.count(";") > sample.count(",") else ","
     reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
     count, errors = 0, []
+    # Jadvalda ustunning o'zi bo'lmasa — panelda kiritilgan qiymat (shablon, bog'langan postlar va h.k.) o'chmaydi
+    header = {(h or "").strip().lower() for h in reader.fieldnames or []}
+    present = {f for f, aliases in COLUMNS.items() if header & set(aliases)}
     for i, row in enumerate(reader, start=2):
         name = _pick(row, "name")
         if not name:
             continue
         try:
             posts = [p.strip() for p in re.split(r"[,\s]+", _pick(row, "post_ids")) if p.strip()]
-            db.upsert_product(
-                name=name,
-                category=_pick(row, "category") or "Umumiy",
+            fields = dict(
                 price=parse_price(_pick(row, "price")),
                 price_note=_pick(row, "price_note"),
                 description=_pick(row, "description"),
@@ -81,8 +82,9 @@ def import_csv(db: DB, text: str, source: str = "csv") -> tuple[int, list[str]]:
                 keywords=_pick(row, "keywords"),
                 template=_pick(row, "template"),
                 post_ids=posts,
-                source=source,
             )
+            db.upsert_product(name=name, category=_pick(row, "category") or "Umumiy", source=source,
+                              **{k: v for k, v in fields.items() if k in present})
             count += 1
         except Exception as e:  # noqa: BLE001
             errors.append(f"{i}-qator: {e}")

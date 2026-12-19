@@ -73,6 +73,10 @@ def _price(p: dict) -> str:
     return text + (f" ({p['price_note']})" if p.get("price_note") else "")
 
 
+# Har bir so'rovga qo'shiladigan post matni uzunligi: 15 ta post × 600 belgi bilim bazasining yarmidan ko'pi edi.
+POST_CAPTION_CHARS = 350
+
+
 def build_knowledge(business_text: str, products: list[dict], memory: list[dict], posts: list[dict]) -> str:
     """Profil uchun bilim bazasi: biznes matni + katalog + xotira + postlar."""
     parts = ["# BILIM BAZASI (faqat shu ma'lumotlarga tayanasan)", "", "## Biznes haqida", business_text.strip() or "(yozilmagan)"]
@@ -102,7 +106,7 @@ def build_knowledge(business_text: str, products: list[dict], memory: list[dict]
         for post in posts:
             caption = (post.get("caption") or "").strip().replace("\n", " ")
             if caption:
-                parts.append(f"- [post {post.get('id')}] {caption[:600]}")
+                parts.append(f"- [post {post.get('id')}] {caption[:POST_CAPTION_CHARS]}")
     return "\n".join(parts)
 
 
@@ -192,11 +196,23 @@ Mijoz bir necha soatdan beri javob bermayapti va telefon raqamini qoldirmagan. S
 
 
 class AI:
-    def __init__(self, api_key: str, model: str, effort: str = "low"):
-        self.client = anthropic.AsyncAnthropic(api_key=api_key or None)
+    """model — Direct javoblari va eslatmalar uchun; light_model — oddiy ishlar uchun (komment tasnifi, saytdan mahsulot ajratish)."""
+
+    def __init__(self, api_key: str, model: str, effort: str = "low", light_model: str = ""):
+        # SDK'ning standart kutishi 10 daqiqa — osilib qolgan so'rov mijozni shuncha kuttirmasin
+        self.client = anthropic.AsyncAnthropic(api_key=api_key or None, timeout=180)
         self.model = model
+        self.light_model = light_model or model
         self.effort = effort
         self.last_error = ""
+        self.unavailable = False   # oxirgi xato xizmatnikimi (balans, kalit, limit, tarmoq) yoki faqat shu so'rovnikimi
+        self.problem = ""          # xizmat ishlamayotgan bo'lsa — sababi (panelda ko'rinadi)
+
+    def _fail(self, text: str, unavailable: bool) -> None:
+        self.last_error = text[:300]
+        self.unavailable = unavailable
+        if unavailable:
+            self.problem = self.last_error
 
     def _system(self, knowledge: str, task: str) -> list[dict]:
         # Bilim bazasi birinchi — Direct va komment so'rovlarida bir xil prefiks keshlanadi.
@@ -205,48 +221,58 @@ class AI:
             {"type": "text", "text": task, "cache_control": {"type": "ephemeral"}},
         ]
 
-    async def _parse(self, system: list[dict], messages: list[dict], schema: type[BaseModel]):
+    async def _parse(self, system: list[dict], messages: list[dict], schema: type[BaseModel], model: str = ""):
+        model = model or self.model
         kwargs = dict(
-            model=self.model,
-            max_tokens=4000,
+            model=model,
+            # Fikrlash ham shu limitga kiradi — kichik limit javobni chala qoldiradi. Limit to'lovga ta'sir qilmaydi.
+            max_tokens=16000,
             system=system,
             messages=messages,
             output_format=schema,
             output_config={"effort": self.effort},
         )
         # Opus 5.5 / Opus 5 / Fable / Sonnet 5.5: xavfsizlik klassifikatori rad etsa server tomonda boshqa modelda qayta urinadi.
-        if self.model.startswith(("claude-opus-5", "claude-fable-5", "claude-sonnet-5-5")):
+        if model.startswith(("claude-opus-5", "claude-fable-5", "claude-sonnet-5-5")):
             kwargs.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
         try:
             response = await self.client.beta.messages.parse(**kwargs)
         except anthropic.RateLimitError:
-            self.last_error = "Claude so'rovlar limiti (429)"
+            self._fail("Claude so'rovlar limiti (429)", unavailable=True)
             log.warning(self.last_error)
             return None
         except anthropic.AuthenticationError:
-            self.last_error = "ANTHROPIC_API_KEY noto'g'ri"
+            self._fail("ANTHROPIC_API_KEY noto'g'ri", unavailable=True)
             log.error(self.last_error)
             return None
         except anthropic.APIStatusError as e:
-            self.last_error = f"Claude API xato {e.status_code}: {e.message[:200]}"
+            # 400/413/422 — shu so'rovning o'zi yaroqsiz (masalan buzuq rasm); balans tugagani ham 400 bo'lib keladi
+            bad_request = e.status_code in (400, 413, 422) and "credit balance" not in e.message.lower()
+            self._fail(f"Claude API xato {e.status_code}: {e.message[:200]}", unavailable=not bad_request)
             log.error(self.last_error)
             return None
         except anthropic.APIConnectionError:
-            self.last_error = "Claude bilan aloqa yo'q (tarmoq)"
+            self._fail("Claude bilan aloqa yo'q (tarmoq)", unavailable=True)
             log.error(self.last_error)
             return None
         except Exception as e:  # noqa: BLE001 — masalan, javob sxemaga mos kelmadi
-            self.last_error = f"Claude javobini o'qib bo'lmadi: {e}"[:300]
+            self._fail(f"Claude javobini o'qib bo'lmadi: {e}", unavailable=False)
             log.exception("Claude javobini qayta ishlashda xato")
             return None
+        self.problem = ""  # javob keldi — xizmat ishlayapti
+        u = response.usage
+        # Har bir so'rov sarfi jurnalga: qaysi vazifa va model qancha token ishlatganini keyin ko'rish uchun
+        log.info("tokenlar %s [%s]: kirish=%s kesh_oqish=%s kesh_yozish=%s chiqish=%s", schema.__name__, model,
+                 u.input_tokens, getattr(u, "cache_read_input_tokens", 0) or 0,
+                 getattr(u, "cache_creation_input_tokens", 0) or 0, u.output_tokens)
         if response.stop_reason == "refusal":
-            self.last_error = "Claude so'rovni rad etdi"
+            self._fail("Claude so'rovni rad etdi", unavailable=False)
             log.warning("Claude so'rovni rad etdi: %s", response.stop_details)
             return None
         if response.stop_reason == "max_tokens" or response.parsed_output is None:
-            self.last_error = "Claude javobi chala qoldi"
+            self._fail("Claude javobi chala qoldi", unavailable=False)
             return None
-        self.last_error = ""
+        self.last_error, self.unavailable = "", False
         return response.parsed_output
 
     async def analyze_history(self, knowledge: str, transcripts: str) -> HistoryAnalysis | None:
@@ -262,12 +288,13 @@ class AI:
         system = [{"type": "text", "text": (
             "Sen onlayn do'kon sahifasidan mahsulot ma'lumotini ajratasan. Faqat sahifada yozilgan narsani yoz, "
             "taxmin qilma. Narxlarni so'mda butun son qilib yoz (\"149,000 so'm\" → 149000).")}]
-        return await self._parse(system, [{"role": "user", "content": f"URL: {url}\n\nSahifa matni:\n{text}"}], ProductExtract)
+        return await self._parse(system, [{"role": "user", "content": f"URL: {url}\n\nSahifa matni:\n{text}"}], ProductExtract,
+                                 self.light_model)
 
     async def dm_reply(self, knowledge: str, rules: str, messages: list[dict]) -> DMResult | None:
         return await self._parse(self._system(knowledge, rules), messages, DMResult)
 
     async def classify_comment(self, knowledge: str, rules: str, comment_block: str) -> CommentResult | None:
         return await self._parse(
-            self._system(knowledge, rules), [{"role": "user", "content": comment_block}], CommentResult
+            self._system(knowledge, rules), [{"role": "user", "content": comment_block}], CommentResult, self.light_model
         )

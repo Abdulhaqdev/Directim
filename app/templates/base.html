@@ -1,54 +1,99 @@
-{% from "_icons.html" import icon %}<!doctype html>
+{% from "_icons.html" import icon %}{% from "_ui.html" import avatar %}<!doctype html>
 <html lang="uz">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
 <title>{% block title %}Bosh sahifa{% endblock %} — Sotuv agenti</title>
 <link rel="preload" href="/static/fonts/onest-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/app.css?v={{ asset_v }}">
 </head>
-<body>
 {% set on = {
-  'dashboard.html': 'home', 'dialogs.html': 'dialogs', 'dialog.html': 'dialogs', 'comments.html': 'comments',
+  'dashboard.html': 'home', 'inbox.html': 'dialogs', 'comments.html': 'comments',
   'gaps.html': 'gaps', 'products.html': 'products', 'product.html': 'products', 'memory.html': 'memory',
-  'profiles.html': 'profiles', 'profile.html': 'profiles', 'connections.html': 'connections', 'simulate.html': 'simulate'
+  'profiles.html': 'profiles', 'profile.html': 'settings', 'connections.html': 'connections', 'simulate.html': 'simulate'
 }.get(page) %}
-{% macro nav_item(key, href, ic, label) -%}
-<a href="{{ href }}"{% if on == key %} aria-current="page"{% endif %}>{{ icon(ic) }}<span class="t">{{ label }}</span>{{ caller() if caller }}</a>
+{% set todo = attention.get(cur.id, {}) if cur else {} %}
+{# Boshqa profilga o'tganda shu bo'limning o'zida qolamiz #}
+{% macro switch_url(a) -%}
+{% if on == 'settings' %}/profil/{{ a.id }}{% else %}{{ {'comments': '/kommentlar', 'gaps': '/savollar', 'memory': '/xotira', 'simulate': '/sinash'}.get(on, '/dialoglar') }}?profil={{ a.id }}{% endif %}
 {%- endmacro %}
+{% macro nav_item(key, href, ic, label, count=0) -%}
+<a href="{{ href }}"{% if on == key %} aria-current="page"{% endif %}>{{ icon(ic) }}<span class="t">{{ label }}</span>{% if count %}<span class="count" aria-label="{{ count }} ta kutmoqda">{{ count }}</span>{% endif %}{{ caller() if caller }}</a>
+{%- endmacro %}
+{% macro switcher() -%}
+{% if cur %}<button type="button" class="switch" popovertarget="profil-menu" aria-label="Instagram profilini almashtirish, hozir {{ cur.name }}">
+  {{ avatar(cur.name, cur.id) }}<span class="idn"><b>{{ cur.name }}</b><small>{% if cur.ig_username %}@{{ cur.ig_username }}{% else %}Instagram ulanmagan{% endif %}</small></span>
+  {% set others = attention.items()|rejectattr('0', 'equalto', cur.id)|list %}{% if others %}<span class="dot warn" title="Boshqa profilda ham ish bor"></span>{% endif %}{{ icon('updown', 'sm') }}</button>
+{% else %}<a class="switch" href="/profillar">{{ avatar('+', 0) }}<span class="idn"><b>Profil qo'shish</b><small>Instagram ulanmagan</small></span></a>{% endif %}
+{%- endmacro %}
+<body class="{% block body_class %}{% endblock %}">
 <div class="app">
   <aside class="side">
-    <a href="/" class="brand" aria-label="Sotuv agenti — bosh sahifa"><span class="logo">{{ icon('bag') }}</span><span>Sotuv agenti</span></a>
-    <nav class="nav" aria-label="Bo'limlar">
-      {{ nav_item('home', '/', 'home', 'Bosh sahifa') }}
-      <div class="nav-label">Suhbatlar</div>
-      {{ nav_item('dialogs', '/dialoglar', 'chat', 'Dialoglar') }}
+    {{ switcher() }}
+    <nav class="nav" data-live="nav" aria-label="{{ cur.name if cur else 'Profil' }} bo'limlari">
+      {{ nav_item('dialogs', '/dialoglar', 'chat', 'Direct', todo.operator) }}
       {{ nav_item('comments', '/kommentlar', 'comment', 'Kommentlar') }}
-      {% call nav_item('gaps', '/savollar', 'help', 'Javobsiz savollar') %}{% if pending_gaps %}<span class="count">{{ pending_gaps }}</span>{% endif %}{% endcall %}
-      <div class="nav-label">Do'kon</div>
-      {{ nav_item('products', '/mahsulotlar', 'box', 'Mahsulotlar') }}
+      {{ nav_item('gaps', '/savollar', 'help', 'Javobsiz savollar', todo.savol) }}
       {{ nav_item('memory', '/xotira', 'brain', 'Xotira') }}
-      <div class="nav-label">Sozlash</div>
-      {{ nav_item('profiles', '/profillar', 'users', 'Profillar') }}
-      {% call nav_item('connections', '/ulanishlar', 'plug', 'Ulanishlar') %}{% if not (setup.claude and setup.telegram_group) %}<span class="warn-dot" title="Sozlash tugallanmagan"></span>{% endif %}{% endcall %}
       {{ nav_item('simulate', '/sinash', 'play', 'Agentni sinash') }}
+      {% if cur %}{{ nav_item('settings', '/profil/' ~ cur.id, 'sliders', 'Agent sozlamalari') }}{% endif %}
+    </nav>
+    <div class="nav-label">Barcha profillar uchun</div>
+    <nav class="nav" aria-label="Umumiy bo'limlar">
+      {{ nav_item('home', '/', 'home', 'Bosh sahifa') }}
+      {{ nav_item('products', '/mahsulotlar', 'box', 'Mahsulotlar') }}
+      {{ nav_item('profiles', '/profillar', 'users', 'Profillar') }}
+      {% call nav_item('connections', '/ulanishlar', 'plug', 'Ulanishlar') %}{% if not (setup.claude and setup.telegram_group) or setup.claude_problem %}<span class="warn-dot" title="E'tibor kerak"></span>{% endif %}{% endcall %}
     </nav>
     <div class="side-foot">
       <div class="status" aria-label="Ulanish holati">
-        <div class="status-row"><span class="dot {{ 'ok' if setup.claude else 'warn' }}"></span>Claude<b>{{ 'ulangan' if setup.claude else 'kerak' }}</b></div>
+        <div class="status-row"><span class="dot {{ 'ok' if setup.claude and not setup.claude_problem else 'warn' }}"></span>Claude<b>{{ 'kerak' if not setup.claude else ('xato' if setup.claude_problem else 'ulangan') }}</b></div>
         <div class="status-row"><span class="dot {{ 'ok' if setup.telegram_bot and setup.telegram_group else 'warn' }}"></span>Telegram<b>{{ 'ulangan' if setup.telegram_bot and setup.telegram_group else 'kerak' }}</b></div>
         <div class="status-row"><span class="dot {{ 'ok' if setup.profiles_connected else 'warn' }}"></span>Instagram<b>{{ setup.profiles_connected }} / {{ setup.profiles_total }}</b></div>
       </div>
       <nav class="nav" aria-label="Hisob"><a href="/chiqish">{{ icon('out') }}<span class="t">Chiqish</span></a></nav>
     </div>
   </aside>
+  <header class="topbar">{{ switcher() }}</header>
   <main id="main">
+    <div class="flashes" data-live="flash">
+    {% if setup.claude_problem %}<div class="alert err" role="alert">{{ icon('alert') }}<div><b>Claude ishlamayapti, mijozlarga javob ketmayapti.</b> {{ setup.claude_problem }}. Tiklangach agent kutayotgan mijozlarga o'zi javob yozadi. <a href="/ulanishlar#claude">Ulanishlar</a></div></div>{% endif %}
     {% if xato %}<div class="alert err" role="alert" data-flash>{{ icon('alert') }}<div>{{ xato }}</div><button type="button" class="x" aria-label="Yopish">{{ icon('x', 'sm') }}</button></div>{% endif %}
     {% if ok %}<div class="alert ok" role="status" data-flash>{{ icon('check-circle') }}<div>{{ ok }}</div><button type="button" class="x" aria-label="Yopish">{{ icon('x', 'sm') }}</button></div>{% endif %}
+    </div>
     {% block body %}{% endblock %}
   </main>
+  <nav class="tabbar" data-live="tabs" aria-label="Asosiy bo'limlar">
+    {{ nav_item('home', '/', 'home', 'Bosh sahifa') }}
+    {{ nav_item('dialogs', '/dialoglar', 'chat', 'Direct', todo.operator) }}
+    {{ nav_item('comments', '/kommentlar', 'comment', 'Kommentlar') }}
+    {{ nav_item('gaps', '/savollar', 'help', 'Savollar', todo.savol) }}
+    <button type="button" popovertarget="yana-menu"{% if on in ['products', 'memory', 'simulate', 'settings', 'profiles', 'connections'] %} class="on"{% endif %}>{{ icon('menu') }}<span class="t">Yana</span></button>
+  </nav>
+</div>
+
+<div id="profil-menu" class="menu" popover aria-label="Instagram profillari">
+  <div class="menu-title">Instagram profillari</div>
+  {% for a in accounts %}{% set n = attention.get(a.id, {}) %}
+  <a href="{{ switch_url(a) }}"{% if cur and a.id == cur.id %} aria-current="true"{% endif %}>{{ avatar(a.name, a.id, 'sm') }}
+    <span class="idn"><b>{{ a.name }}</b><small>{% if a.ig_username %}@{{ a.ig_username }}{% else %}Instagram ulanmagan{% endif %}</small></span>
+    {% if n %}<span class="count">{{ n.operator + n.savol }}</span>{% endif %}{% if cur and a.id == cur.id %}{{ icon('check') }}{% endif %}</a>
+  {% endfor %}
+  <a class="menu-foot" href="/instagram/ulash?profil=0">{{ icon('plus') }}Yana Instagram ulash</a>
+</div>
+<div id="yana-menu" class="menu sheet" popover aria-label="Boshqa bo'limlar">
+  <nav class="nav">
+    {{ nav_item('memory', '/xotira', 'brain', 'Xotira') }}
+    {{ nav_item('simulate', '/sinash', 'play', 'Agentni sinash') }}
+    {% if cur %}{{ nav_item('settings', '/profil/' ~ cur.id, 'sliders', 'Agent sozlamalari') }}{% endif %}
+    <hr>
+    {{ nav_item('products', '/mahsulotlar', 'box', 'Mahsulotlar') }}
+    {{ nav_item('profiles', '/profillar', 'users', 'Profillar') }}
+    {{ nav_item('connections', '/ulanishlar', 'plug', 'Ulanishlar') }}
+    <a href="/chiqish">{{ icon('out') }}<span class="t">Chiqish</span></a>
+  </nav>
 </div>
 <script src="/static/app.js?v={{ asset_v }}" defer></script>
 </body>

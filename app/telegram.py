@@ -40,10 +40,19 @@ class Telegram:
         self.http = httpx.AsyncClient(timeout=20)
         self.migrations: dict[str, str] = {}   # guruh supergroup'ga aylanganda: eski ID → yangi ID
         self.on_migrate = None                 # main.py saqlab qo'yishi uchun
+        self._warned = False                   # "sozlanmagan" ogohlantirishi jurnalga bir marta yoziladi
 
     @property
     def base(self) -> str:
         return f"https://api.telegram.org/bot{self.bot_token}"
+
+    def resolve(self, chat_id: str | None = None) -> str:
+        """Xabar haqiqatda boradigan guruh: berilgan yoki asosiy guruh, ko'chgan bo'lsa — yangi ID'si."""
+        chat = str(chat_id or self.default_chat_id or "")
+        return self.migrations.get(chat, chat)
+
+    def ready(self, chat_id: str | None = None) -> bool:
+        return bool(self.bot_token and self.resolve(chat_id))
 
     async def _call(self, method: str, body: dict, timeout: float | None = None) -> dict:
         try:
@@ -56,11 +65,13 @@ class Telegram:
     async def send(self, text: str, chat_id: str | None = None, reply_to: int | None = None,
                    buttons: Buttons | None = None) -> int | None:
         """Xabar yuboradi, Telegram message_id qaytaradi (xato bo'lsa None)."""
-        chat = str(chat_id or self.default_chat_id or "")
-        chat = self.migrations.get(chat, chat)
-        if not self.bot_token or not chat:
-            log.warning("Telegram sozlanmagan, xabar yuborilmadi: %s", text[:200])
+        chat = self.resolve(chat_id)
+        if not self.ready(chat_id):
+            if not self._warned:  # matn yozilmaydi: ichida mijozning telefon raqami bo'lishi mumkin
+                log.warning("Telegram sozlanmagan — lidlar va ogohlantirishlar guruhga ketmayapti (panel → Ulanishlar)")
+                self._warned = True
             return None
+        self._warned = False
         body = {"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
         if len(text) > 4000:
             # HTML tegini yarmidan kesib qo'ymaslik uchun oddiy matnga o'tamiz

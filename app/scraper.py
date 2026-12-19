@@ -310,13 +310,17 @@ class Fetcher:
         await self.http.aclose()
 
 
-async def discover(fetcher: Fetcher, start_url: str, max_products: int) -> list[str]:
-    """Mahsulot sahifalari ro'yxati."""
+GONE = (404, 410)  # sahifa aniq o'chirilgan; boshqa xatolar (403, 5xx, tarmoq) vaqtinchalik bo'lishi mumkin
+
+
+async def discover(fetcher: Fetcher, start_url: str, max_products: int, known: set[str] = frozenset()) -> tuple[list[str], bool]:
+    """(mahsulot sahifalari, sayt to'liq ko'rildimi). To'liq ko'rilmagan bo'lsa topilmagan mahsulotni «tugagan» deb bo'lmaydi.
+    known — shu saytdan avval olingan sahifalar."""
     found: list[str] = []
     status, html = await fetcher.get(start_url)
     if status == 200:
         if PRODUCT_PATH.search(urlparse(start_url).path):
-            return [start_url.rstrip("/")]  # bitta mahsulot sahifasi berilgan
+            return [start_url.rstrip("/")], False  # bitta mahsulot sahifasi berilgan
         found += product_links(html, start_url)
     root = f"{urlparse(start_url).scheme}://{urlparse(start_url).netloc}"
     # sitemap.xml
@@ -333,11 +337,12 @@ async def discover(fetcher: Fetcher, start_url: str, max_products: int) -> list[
         top = max(int(m.group(2)) for m in numeric if m.group(1) == prefix)
         candidates = [f"{root}{prefix}{i}" for i in range(1, min(top + 30, max_products * 2) + 1)]
         statuses = await asyncio.gather(*(fetcher.get(u) for u in candidates))
-        alive = [u for u, (st, _) in zip(candidates, statuses) if st == 200]
-        # raqamli ro'yxatda yo'qlarini (masalan sitemap'dagi eski havolalar) ham tekshirib qo'shamiz
-        others = [u for u in found if not NUMERIC_TAIL.match(urlparse(u).path)]
-        found = alive + others
-    return found[:max_products]
+        expected = set(found) | known
+        alive = [u for u, (st, _) in zip(candidates, statuses) if st == 200 or (st not in GONE and u in expected)]
+        # tekshirilgan raqamlar oralig'iga kirmagan havolalar (nomli yoki katta raqamli) ham qoladi
+        checked = set(candidates)
+        found = alive + [u for u in found if u not in checked]
+    return found[:max_products], len(found) <= max_products
 
 
 # ---------------- import ----------------
@@ -351,20 +356,29 @@ async def import_site(db: DB, start_url: str, ai=None, category: str = "", max_p
     site = urlparse(start_url).netloc.replace("www.", "")
     report = ImportReport(site=site)
     try:
-        urls = await discover(fetcher, start_url, max_products)
+        source = f"sayt:{site}"
+        known = {p["source_url"] for p in db.list_products() if p.get("source") == source and p.get("source_url")}
+        urls, complete = await discover(fetcher, start_url, max_products, known)
         report.found_urls = len(urls)
         pages = await asyncio.gather(*(fetcher.get(u) for u in urls))
         seen: set[str] = set()
+        ai_down = False
         for url, (status, html) in zip(urls, pages):
-            if status == 0:
-                seen.add(url)  # tarmoq xatosi — "tugagan" deb belgilamaymiz
-                report.errors.append(f"{url}: ochilmadi")
-                continue
             if status != 200:
+                if status not in GONE:
+                    seen.add(url)  # vaqtinchalik xato — "tugagan" deb belgilamaymiz
+                    report.errors.append(f"{url}: ochilmadi" + (f" (HTTP {status})" if status else ""))
                 continue
-            product = extract_product(html, url)
-            if product is None and ai is not None:
+            product = await asyncio.to_thread(extract_product, html, url)  # og'ir tahlil Direct javoblarini to'xtatmasin
+            if product is None and ai is not None and not ai_down:
                 product = await ai_extract(ai, html, url)
+                if product is None and ai.unavailable:
+                    ai_down = True  # qolgan sahifalar uchun ham so'rov yubormaymiz
+                    report.errors.append("Claude ishlamayapti — ayrim sahifalar o'qilmadi")
+            if product is None and ai_down:
+                seen.add(url)
+                report.skipped.append(url)
+                continue
             if product is None or TEST_NAMES.match(product.name.strip()):
                 report.skipped.append(url)
                 continue
@@ -376,15 +390,15 @@ async def import_site(db: DB, start_url: str, ai=None, category: str = "", max_p
             created = db.upsert_scraped(
                 source_url=url, name=product.name, category=target,
                 price=product.price, old_price=product.old_price, description=product.description,
-                image_url=product.image_url, source=f"sayt:{site}", keep_category=True,
+                image_url=product.image_url, source=source, keep_category=True,
             )
             if created:
                 report.imported += 1
             else:
                 report.updated += 1
         # Avval shu saytdan olingan, endi topilmagan mahsulotlar — "tugagan"
-        if urls:
-            report.out_of_stock = db.mark_missing_scraped(f"sayt:{site}", seen)
+        if urls and complete:
+            report.out_of_stock = db.mark_missing_scraped(source, seen)
     except Exception as e:  # noqa: BLE001
         log.exception("Import xatosi")
         report.errors.append(str(e))

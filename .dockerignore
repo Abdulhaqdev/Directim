@@ -1,0 +1,13 @@
+.env
+.git
+.venv
+.claude
+.impeccable
+.pytest_cache
+**/__pycache__
+data
+*.db
+docs
+tests
+sessiya.txt
+.DS_Store
