@@ -1,0 +1,308 @@
+{% extends "base.html" %}{% from "_icons.html" import icon %}
+{% block title %}Boshqaruv agenti{% endblock %}
+{% block body %}
+<style>
+.ctl{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;align-items:start}
+.ctl .sim{height:calc(100dvh - 168px);margin:0}
+.ctl .msgs>.grp{max-width:min(86%,620px)}
+.ctl .msg b{font-weight:600}
+.ctl .sys{align-self:center;max-width:92%;text-align:center;font-size:13px;color:var(--muted);padding:4px 8px}
+.acard{align-self:flex-start;margin-left:38px;width:min(calc(100% - 38px),520px);border:1px solid var(--line-strong);border-radius:var(--r-card);padding:14px 16px;background:var(--surface)}
+.acard.no{color:var(--muted)}
+.acard.flash{animation:flash 1.2s}
+@keyframes flash{30%{box-shadow:0 0 0 4px var(--warn-soft)}}
+.acard .t{font-weight:600;display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+.acard .d{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;color:var(--muted);margin-top:6px;max-height:220px;overflow:auto}
+.acard .r{font-size:13px;margin-top:6px}
+.acard .row{margin-top:12px}
+.welcome{margin:auto;max-width:560px;width:100%;text-align:center}
+.welcome h2{font-size:19px;margin-bottom:4px}
+.welcome p{color:var(--muted);margin-bottom:18px;font-size:14px}
+.sugg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;text-align:left}
+.sugg button{cursor:pointer;border:1px solid var(--line);border-radius:var(--r-tile);padding:12px 14px;background:var(--surface);text-align:left;transition:border-color .12s,background .12s}
+.sugg button:hover{border-color:var(--brand);background:var(--brand-soft)}
+.sugg b{display:block;font-weight:600;font-size:14px}
+.sugg span{font-size:13.5px;color:var(--muted)}
+.ctl .composer{margin-bottom:8px}
+.ctl .mic{background:transparent;color:var(--muted);border-color:transparent}
+.ctl .mic:hover{background:var(--sunken);color:var(--ink)}
+.ctl .mic.rec{background:var(--danger);color:var(--surface)}
+.ctl-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 16px 12px 20px;font-size:13px;color:var(--faint)}
+.ctl-foot select{width:auto;min-height:32px;padding:3px 30px 3px 10px;font-size:13px}
+.hero{display:flex;flex-direction:column;align-items:center;text-align:center;padding:24px 20px 20px;margin:0}
+.hero .avatar-btn{border:0;background:none;padding:0;cursor:pointer;border-radius:24px}
+.hero .avatar-btn .face{width:132px;height:169px}
+.hero h2{font-size:17px;margin-top:10px}
+.hstatus{color:var(--muted);font-size:14px;min-height:21px}
+.kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;width:100%;margin-top:18px;background:var(--line);border:1px solid var(--line);border-radius:var(--r-tile);overflow:hidden}
+.kpis button{border:0;cursor:pointer;text-align:left;padding:12px 14px;background:var(--surface)}
+.kpis button:hover{background:var(--sunken)}
+.kpis b{display:block;font-size:22px;font-weight:650;line-height:1.2;font-variant-numeric:tabular-nums}
+.kpis span{font-size:13px;color:var(--muted)}
+.kpis .warn b{color:var(--warn)}
+.hero .chips{justify-content:center;margin-top:16px}
+/* ---------- Yuz (SVG) ---------- */
+.face{display:block;overflow:visible}
+.face .head{fill:var(--brand)}
+.face .hs,.face .suit{fill:#343b52}.face .band,.face .boom{fill:none;stroke:#343b52;stroke-linecap:round}.face .band{stroke-width:5}.face .boom{stroke-width:3.5}
+@media (prefers-color-scheme:dark){.face .hs,.face .suit{fill:#5a6482}.face .band,.face .boom{stroke:#5a6482}}
+.face .shirt{fill:#fff}.face .tie{fill:var(--brand)}.face .badge{fill:#141a3a}.face .badge-t{fill:#c4cbff;font:700 6.5px system-ui,sans-serif}
+.face .shine{fill:#fff;opacity:.22}
+.face .screen{fill:#141a3a}
+.face .eye{fill:#c4cbff;transform-box:fill-box;transform-origin:center;animation:blink 4.6s infinite;transition:transform .25s}
+@keyframes blink{0%,91%,100%{transform:scaleY(1)}94%{transform:scaleY(.1)}}
+.face .eyes-happy path,.face .m{stroke:#c4cbff;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.face .m-big,.face .m-talk{fill:#c4cbff}.face .m-talk{stroke:none;transform-box:fill-box;transform-origin:center}
+.face .cheek{fill:#ff8fa3;opacity:.35}
+.face .bulb{fill:#ffd166;transition:fill .2s}
+.face .rings circle{fill:none;stroke:#ff6b6b;stroke-width:1.5;opacity:0;transform-box:view-box;transform-origin:50px 52px}
+.face .look{transition:transform .12s linear}.face .gaze{transition:transform .35s ease}
+.face .eyes-happy,.face .m{display:none}.face .m-smile{display:inline}
+.face[data-state=listen] .eye{animation:none;transform:scale(1.18)}
+.face[data-state=listen] .bulb{fill:#ff6b6b;animation:bulb .5s infinite alternate}
+.face[data-state=listen] .rings circle{animation:ring 1.6s infinite}
+.face[data-state=listen] .rings circle+circle{animation-delay:.8s}
+@keyframes ring{0%{opacity:.6;transform:scale(.9)}100%{opacity:0;transform:scale(1.3)}}
+.face[data-state=think] .gaze{transform:translate(3px,-4px)}
+.face[data-state=think] .bulb{animation:bulb .7s infinite alternate}
+@keyframes bulb{to{opacity:.25}}
+.face[data-state=think] .m-smile,.face[data-state=talk] .m-smile,.face[data-state=happy] .m-smile,.face[data-state=sad] .m-smile{display:none}
+.face[data-state=think] .m-flat{display:inline}
+.face[data-state=talk] .m-talk{display:inline;animation:talk .22s infinite alternate}
+@keyframes talk{from{transform:scaleY(.35)}to{transform:scaleY(1)}}
+.face[data-state=happy] .eyes-open{display:none}.face[data-state=happy] .eyes-happy{display:inline}
+.face[data-state=happy] .m-big{display:inline}.face[data-state=happy] .cheek{opacity:.7}
+.face[data-state=sad] .m-sad{display:inline}.face[data-state=sad] .gaze{transform:translateY(3px)}
+.face[data-state=sad] .bulb{fill:#9aa4ad}
+.face.mini{width:28px;height:28px;flex:none}.face.mini *{animation:none!important}
+@media (max-width:1100px){
+  .ctl{grid-template-columns:minmax(0,1fr);gap:14px}
+  .hero{order:-1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 14px;align-items:center;text-align:left;padding:14px 16px}
+  .hero .avatar-btn .face{width:52px;height:67px}
+  .hero h2{margin:0}
+  .kpis{grid-column:1 / -1;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px}
+  .hero .chips{grid-column:1 / -1;flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;scrollbar-width:none;margin-top:12px}
+  .hero .chip{flex:none}
+  .ctl .sim{height:calc(100dvh - 190px);min-height:480px}
+}
+@media (max-width:860px){.hero{order:0}.ctl .sim{height:calc(100dvh - 310px);min-height:400px}}
+@media (max-width:560px){
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sugg{grid-template-columns:minmax(0,1fr)}
+  .acard{margin-left:0;width:100%}
+  .ctl .msgs>.grp{max-width:94%}
+}
+@media (prefers-reduced-motion:reduce){.face,.face *{animation:none!important;transition:none!important}}
+</style>
+<header class="page-head">
+  <div><h1>Boshqaruv agenti</h1><p>Yozing yoki gapiring. Har bir o'zgarish siz tasdiqlaganingizdan keyin bajariladi.</p></div>
+  <form id="clearForm" method="post" action="/boshqaruv/tozalash"><button class="btn ghost" data-confirm="Suhbat tarixi tozalansinmi? Tasdiqlanmagan kartalar bekor bo'ladi.">{{ icon('refresh') }}Yangi suhbat</button></form>
+</header>
+{% if not setup.claude %}<div class="alert warn">{{ icon('alert') }}<div>Claude kaliti kiritilmagan, agent javob bera olmaydi. <a class="strong" href="/ulanishlar#claude">Ulanishlar, Claude</a></div></div>{% endif %}
+
+<div class="ctl">
+  <section class="card sim" aria-label="Boshqaruv agenti bilan suhbat">
+    <div class="msgs" id="chat" aria-live="polite" tabindex="0" aria-label="Xabarlar"></div>
+    <div class="composer">
+      <textarea id="input" rows="1" placeholder="Buyruq yoki savol yozing" aria-label="Buyruq yoki savol"></textarea>
+      <button class="btn icon round mic" id="mic" type="button" aria-label="Ovoz bilan gapirish" aria-pressed="false">{{ icon('mic') }}</button>
+      <button class="btn icon round" id="send" type="button" aria-label="Yuborish">{{ icon('send') }}</button>
+    </div>
+    <div class="ctl-foot">
+      <span id="micHint" role="status"></span>
+      <select id="lang" aria-label="Ovoz tili"><option value="uz-UZ">O'zbekcha</option><option value="ru-RU">Русский</option></select>
+    </div>
+  </section>
+
+  <aside class="card hero" id="hero" aria-label="Bugungi holat">
+    <button type="button" class="avatar-btn" id="avatar" aria-label="Bosing va gapiring"></button>
+    <div><h2>Yordamchi</h2><div class="hstatus" id="faceStatus"></div>
+      <button class="btn sm ghost" id="pend" type="button" hidden>{{ icon('clock') }}<span id="pendN" class="num"></span></button></div>
+    <div class="kpis">
+      <button type="button" data-q="Bugungi hisobotni ber"><b>{{ stats.yozgan_mijozlar }}</b><span>bugun yozgan mijoz</span></button>
+      <button type="button" data-q="Bugungi lidlarni ko'rsat"><b>{{ stats.lidlar }}</b><span>bugungi lid</span></button>
+      <button type="button" class="{{ 'warn' if stats.javobsiz_savollar }}" data-q="Javobsiz savollarni ko'rsat"><b>{{ stats.javobsiz_savollar }}</b><span>javobsiz savol</span></button>
+      <button type="button" class="{{ 'warn' if stats.operator_kerak_dialoglar }}" data-q="Operator kerak bo'lgan dialoglarni ko'rsat"><b>{{ stats.operator_kerak_dialoglar }}</b><span>operator kutmoqda</span></button>
+    </div>
+    <div class="chips">
+      <button class="chip" type="button" data-q="Muammolar bormi?">Muammolar</button>
+      <button class="chip" type="button" data-q="Javob kutayotgan mijozlar kimlar?">Javob kutayotganlar</button>
+      <button class="chip" type="button" data-q="Oxirgi 7 kunlik lidlar">Haftalik lidlar</button>
+      <button class="chip" type="button" data-q="Qaysi mahsulot ko'p reklama qilinyapti?">Reklamalar</button>
+    </div>
+  </aside>
+</div>
+<script>
+(function(){
+  var msgs = {{ messages|tojson }};
+  var chat = document.getElementById('chat'), input = document.getElementById('input'), sendBtn = document.getElementById('send');
+  var busy = false;
+  var STATUS = {"kutilmoqda":["Tasdiq kutilmoqda","warn",""],"bajarildi":["Bajarildi","ok","done"],"rad etildi":["Rad etildi","","no"],"xato":["Bajarilmadi","danger","err"]};
+
+  // ---- Agent yuzi: holatlar — idle, listen, think, talk, happy, sad ----
+  function faceSVG(cls, body){
+    return '<svg class="face ' + cls + '" viewBox="0 0 100 ' + (body ? 128 : 100) + '" aria-hidden="true">'
+      + (body ? '<path class="suit" d="M4 128 C6 104 24 95 50 95 C76 95 94 104 96 128 Z"/><path class="shirt" d="M40 95 L50 111 L60 95 Z"/>'
+          + '<path class="tie" d="M47.6 98 L52.4 98 L54 115 L50 120 L46 115 Z"/><rect class="badge" x="64" y="106" width="16" height="10" rx="3"/>'
+          + '<text class="badge-t" x="72" y="113.4" text-anchor="middle">AI</text>' : '')
+      + '<g class="rings"><circle cx="50" cy="52" r="46"/><circle cx="50" cy="52" r="46"/></g>'
+      + '<path class="band" d="M7 50 Q7 5 50 5 Q93 5 93 50"/>'
+      + '<rect class="head" x="9" y="15" width="82" height="74" rx="30"/><ellipse class="shine" cx="33" cy="25" rx="15" ry="5"/>'
+      + '<rect class="hs" x="0" y="38" width="15" height="28" rx="7.5"/><rect class="hs" x="85" y="38" width="15" height="28" rx="7.5"/>'
+      + '<rect class="screen" x="19" y="30" width="62" height="46" rx="21"/>'
+      + '<path class="boom" d="M8 64 Q9 84 34 84"/><circle class="bulb" cx="36" cy="84" r="4.2"/>'
+      + '<g class="look"><g class="gaze"><g class="eyes-open"><ellipse class="eye" cx="38" cy="49" rx="6" ry="8"/><ellipse class="eye" cx="62" cy="49" rx="6" ry="8"/></g>'
+      + '<g class="eyes-happy"><path d="M31 52 Q38 42 45 52"/><path d="M55 52 Q62 42 69 52"/></g></g></g>'
+      + '<circle class="cheek" cx="27" cy="64" r="4"/><circle class="cheek" cx="73" cy="64" r="4"/>'
+      + '<path class="m m-smile" d="M43 63 Q50 69 57 63"/><path class="m m-big" d="M40 61 Q50 73 60 61 Z"/>'
+      + '<path class="m m-flat" d="M44 65 H56"/><path class="m m-sad" d="M43 68 Q50 62 57 68"/>'
+      + '<ellipse class="m m-talk" cx="50" cy="65" rx="5" ry="4.5"/></svg>';
+  }
+  var avatar = document.getElementById('avatar'), faceStatus = document.getElementById('faceStatus');
+  avatar.insertAdjacentHTML('beforeend', faceSVG('', true));
+  var face = avatar.querySelector('svg'), look = face.querySelector('.look'), faceTimer = null;
+  var FACE_TEXT = {idle:'Tayyorman', listen:'Tinglayapman…', think:'O\'ylayapman…', talk:'Javob berdim', happy:'Bajarildi!', sad:'Nimadir xato ketdi'};
+  function setFace(s, ms){
+    clearTimeout(faceTimer); face.dataset.state = s; faceStatus.textContent = FACE_TEXT[s];
+    if (ms) faceTimer = setTimeout(function(){ setFace('idle'); }, ms);
+  }
+  setFace('idle');
+  var raf = 0;
+  document.addEventListener('mousemove', function(e){  // ko'zlar sichqonchaga qaraydi
+    if (raf) return;
+    raf = requestAnimationFrame(function(){
+      raf = 0; var r = face.getBoundingClientRect();
+      var dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height * 0.35), d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 260);
+      look.style.transform = 'translate(' + (dx / d * 3.5 * k).toFixed(2) + 'px,' + (dy / d * 2.5 * k).toFixed(2) + 'px)';
+    });
+  });
+
+  // ---- Chat ----
+  function md(t){  // xavfsiz: avval HTML'ni qochiramiz, keyin faqat **qalin** va `kod`
+    var s = String(t || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    return s.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  }
+  function el(tag, cls, text){ var e=document.createElement(tag); if(cls) e.className=cls; if(text!=null) e.textContent=text; return e; }
+  function card(m){
+    var st = STATUS[m.status] || STATUS["kutilmoqda"];
+    var c = el('div', 'acard' + (st[2] ? ' ' + st[2] : '')); c.dataset.action = m.action_id; c.dataset.status = m.status || 'kutilmoqda';
+    var t = el('div', 't'); t.appendChild(el('span', '', m.title || m.text));
+    t.appendChild(el('span', 'badge ' + st[1], st[0])); c.appendChild(t);
+    if (m.details) c.appendChild(el('div', 'd', m.details));
+    if (m.result && m.status !== 'kutilmoqda') c.appendChild(el('div', 'r muted', m.result));
+    if (m.status === 'kutilmoqda') {
+      var row = el('div', 'row');
+      var yes = el('button', 'btn sm', 'Tasdiqlash'), no = el('button', 'btn sm ghost', 'Rad etish');
+      yes.type = no.type = 'button';
+      yes.onclick = function(){ decide(m, true, row); }; no.onclick = function(){ decide(m, false, row); };
+      row.appendChild(yes); row.appendChild(no); c.appendChild(row);
+    }
+    return c;
+  }
+  var SUGG = [
+    ['Hisobot', 'Bugungi hisobotni ber'],
+    ['Mijozlarga xabar', 'Javob kutayotgan mijozlarga yozib qo\'y'],
+    ['Narx va katalog', 'Mukoshafatul qulub narxini 149 000 qil'],
+    ['Bilim', 'Javobsiz savollarni ko\'rsat']
+  ];
+  function welcome(){
+    var w = el('div', 'welcome');
+    w.appendChild(el('h2', '', 'Salom! Bugun nima qilamiz?'));
+    w.appendChild(el('p', '', 'Hisobot beraman, muammolarni topaman, mijozlarga yozaman va katalogni yangilayman.'));
+    var g = el('div', 'sugg');
+    SUGG.forEach(function(s){
+      var b = el('button'); b.type = 'button'; b.appendChild(el('b', '', s[0])); b.appendChild(el('span', '', '«' + s[1] + '»'));
+      b.onclick = function(){ send(s[1]); }; g.appendChild(b);
+    });
+    w.appendChild(g);
+    return w;
+  }
+  function render(){
+    chat.innerHTML = '';
+    if (!msgs.length) chat.appendChild(welcome());
+    msgs.forEach(function(m){
+      if (m.role === 'user') { var g = el('div', 'grp operator sim-user'), c = el('div', 'col'); c.appendChild(el('div', 'msg', m.text)); g.appendChild(c); chat.appendChild(g); }
+      else if (m.role === 'assistant') {
+        var row = el('div', 'grp user'); row.innerHTML = faceSVG('mini') + '<div class="col"><div class="msg">' + md(m.text) + '</div></div>'; chat.appendChild(row);
+      }
+      else if (m.role === 'action') chat.appendChild(card(m));
+      else chat.appendChild(el('div', 'sys', m.text));
+    });
+    if (busy) { var t = el('div', 'grp user'); t.innerHTML = faceSVG('mini') + '<div class="col"><div class="msg typing" aria-label="Agent ishlayapti"><i></i><i></i><i></i></div></div>'; chat.appendChild(t); }
+    chat.scrollTop = chat.scrollHeight;
+    var n = msgs.filter(function(m){ return m.role === 'action' && (m.status || 'kutilmoqda') === 'kutilmoqda'; }).length;
+    document.getElementById('pendN').textContent = n + ' ta tasdiq kutmoqda'; document.getElementById('pend').hidden = !n;
+  }
+  document.getElementById('pend').onclick = function(){
+    var c = chat.querySelector('.acard[data-status="kutilmoqda"]');
+    if (c) { c.scrollIntoView({block: 'center'}); c.classList.remove('flash'); void c.offsetWidth; c.classList.add('flash'); }
+  };
+  function post(url, body){
+    return fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})
+      .then(function(r){ if(!r.ok) throw new Error('Server xatosi ' + r.status); return r.json(); });
+  }
+  function send(text){
+    text = (text || '').trim();
+    if (!text || busy) return;
+    busy = true; sendBtn.disabled = true; input.value = ''; autosize();
+    var temp = {id: 'tmp', role: 'user', text: text}; msgs.push(temp); render(); setFace('think');
+    post('/boshqaruv/xabar', {matn: text}).then(function(d){
+      msgs = msgs.filter(function(m){ return m !== temp; }).concat(d.messages);
+      setFace('talk', 2200);
+    }).catch(function(e){ msgs.push({role:'note', text:e.message}); setFace('sad', 3500); })
+      .finally(function(){ busy = false; sendBtn.disabled = false; render(); input.focus({preventScroll: true}); });
+  }
+  function decide(m, yes, row){
+    row.querySelectorAll('button').forEach(function(b){ b.disabled = true; });
+    setFace('think');
+    post('/boshqaruv/amal/' + m.action_id, {tasdiq: yes}).then(function(d){
+      if (d.status === 'bajarildi') setFace('happy', 2600); else if (d.status === 'xato') setFace('sad', 3500); else setFace('idle');
+      msgs.forEach(function(x){ if (x.action_id === m.action_id && x.role === 'action') { x.status = d.status; x.result = d.result; } });
+      var known = {}; msgs.forEach(function(x){ known[x.id] = 1; });
+      d.messages.forEach(function(x){ if (!known[x.id]) msgs.push(x); });
+      render();
+    }).catch(function(e){ msgs.push({role:'note', text:e.message}); setFace('sad', 3500); render(); });
+  }
+  function autosize(){ input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 160) + 'px'; }
+  input.addEventListener('input', autosize);
+  input.addEventListener('keydown', function(e){ if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(input.value); } });
+  sendBtn.onclick = function(){ send(input.value); };
+  document.querySelectorAll('[data-q]').forEach(function(b){ b.onclick = function(){ send(b.dataset.q); }; });
+
+  // ---- Ovoz → matn (brauzerning nutq tanish xizmati; Chrome va Safari'da ishlaydi) ----
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition, mic = document.getElementById('mic');
+  var hint = document.getElementById('micHint'), lang = document.getElementById('lang');
+  var IDLE_HINT = 'Mikrofonni bosib gapirsangiz, gapingiz matnga aylanib yuboriladi.';
+  try { lang.value = localStorage.getItem('ctl_lang') || 'uz-UZ'; } catch(e) {}
+  lang.onchange = function(){ try { localStorage.setItem('ctl_lang', lang.value); } catch(e) {} };
+  if (!SR) { mic.disabled = avatar.disabled = true; hint.textContent = 'Ovoz bilan yozish uchun Chrome yoki Safari\'da oching.'; }
+  else {
+    hint.textContent = IDLE_HINT;
+    var rec = null, finalText = '', recording = false, failed = false;
+    var toggle = function(){
+      if (recording) { rec.stop(); return; }
+      if (busy) return;
+      rec = new SR(); rec.lang = lang.value; rec.interimResults = true; rec.continuous = true; finalText = ''; failed = false;
+      rec.onresult = function(ev){
+        var interim = '';
+        for (var i = ev.resultIndex; i < ev.results.length; i++) {
+          if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript + ' ';
+          else interim += ev.results[i][0].transcript;
+        }
+        input.value = (finalText + interim).trim(); autosize();
+      };
+      rec.onerror = function(ev){ failed = true; setFace('sad', 3500); hint.textContent = ev.error === 'not-allowed' ? 'Mikrofonga ruxsat berilmadi. Brauzer sozlamasida ruxsat bering.' : 'Ovozni tanib bo\'lmadi (' + ev.error + ').'; };
+      rec.onend = function(){
+        recording = false; mic.classList.remove('rec'); mic.setAttribute('aria-pressed', 'false'); if (!failed) hint.textContent = IDLE_HINT;
+        if (input.value.trim()) send(input.value);
+        else if (face.dataset.state === 'listen') setFace('idle');
+      };
+      rec.start(); recording = true; mic.classList.add('rec'); mic.setAttribute('aria-pressed', 'true'); setFace('listen');
+      hint.textContent = 'Gapiring. Tugatgach mikrofonni yana bosing.';
+    };
+    mic.onclick = avatar.onclick = toggle;
+  }
+  render(); if (innerWidth > 1100) input.focus({preventScroll: true});
+})();
+</script>
+{% endblock %}

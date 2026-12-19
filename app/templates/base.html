@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/app.css?v={{ asset_v }}">
 </head>
 {% set on = {
-  'dashboard.html': 'home', 'inbox.html': 'dialogs', 'comments.html': 'comments',
+  'dashboard.html': 'home', 'control.html': 'control', 'inbox.html': 'dialogs', 'comments.html': 'comments',
   'gaps.html': 'gaps', 'products.html': 'products', 'product.html': 'products', 'memory.html': 'memory',
   'profiles.html': 'profiles', 'profile.html': 'settings', 'connections.html': 'connections', 'simulate.html': 'simulate'
 }.get(page) %}
@@ -43,6 +43,7 @@
     <div class="nav-label">Barcha profillar uchun</div>
     <nav class="nav" aria-label="Umumiy bo'limlar">
       {{ nav_item('home', '/', 'home', 'Bosh sahifa') }}
+      {{ nav_item('control', '/boshqaruv', 'spark', 'Boshqaruv agenti') }}
       {{ nav_item('products', '/mahsulotlar', 'box', 'Mahsulotlar') }}
       {{ nav_item('profiles', '/profillar', 'users', 'Profillar') }}
       {% call nav_item('connections', '/ulanishlar', 'plug', 'Ulanishlar') %}{% if not (setup.claude and setup.telegram_group) or setup.claude_problem %}<span class="warn-dot" title="E'tibor kerak"></span>{% endif %}{% endcall %}
@@ -70,7 +71,7 @@
     {{ nav_item('dialogs', '/dialoglar', 'chat', 'Direct', todo.operator) }}
     {{ nav_item('comments', '/kommentlar', 'comment', 'Kommentlar') }}
     {{ nav_item('gaps', '/savollar', 'help', 'Savollar', todo.savol) }}
-    <button type="button" popovertarget="yana-menu"{% if on in ['products', 'memory', 'simulate', 'settings', 'profiles', 'connections'] %} class="on"{% endif %}>{{ icon('menu') }}<span class="t">Yana</span></button>
+    <button type="button" popovertarget="yana-menu"{% if on in ['control', 'products', 'memory', 'simulate', 'settings', 'profiles', 'connections'] %} class="on"{% endif %}>{{ icon('menu') }}<span class="t">Yana</span></button>
   </nav>
 </div>
 
@@ -89,6 +90,7 @@
     {{ nav_item('simulate', '/sinash', 'play', 'Agentni sinash') }}
     {% if cur %}{{ nav_item('settings', '/profil/' ~ cur.id, 'sliders', 'Agent sozlamalari') }}{% endif %}
     <hr>
+    {{ nav_item('control', '/boshqaruv', 'spark', 'Boshqaruv agenti') }}
     {{ nav_item('products', '/mahsulotlar', 'box', 'Mahsulotlar') }}
     {{ nav_item('profiles', '/profillar', 'users', 'Profillar') }}
     {{ nav_item('connections', '/ulanishlar', 'plug', 'Ulanishlar') }}

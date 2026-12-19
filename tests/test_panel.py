@@ -173,3 +173,30 @@ def test_pause_end_is_short():
     assert view.until((noon + timedelta(days=1)).isoformat()) == "ertaga 12:05"
     assert view.until((noon + timedelta(days=5)).isoformat()) == (noon + timedelta(days=5)).strftime("%d.%m %H:%M")
     assert view.until(None) == ""
+
+
+# ===================== Boshqaruv agenti =====================
+def test_control_page_escapes_customer_text(two):
+    """Mijoz ismi yoki matni suhbatga tushsa ham, sahifadagi skript ichidan «chiqib ketmasin»."""
+    main, client, _ = two
+    main.db.add_control_message("assistant", "Mijoz: </script><script>alert(1)</script>")
+    page = client.get("/boshqaruv").text
+    assert "<script>alert(1)" not in page and "Mijoz: " in page
+
+
+def test_control_agent_reads_dialog_and_counts_like_panel(tmp_path):
+    from app.control import ControlAgent
+    db = DB(str(tmp_path / "b.db"))
+    acc = db.add_account(name="Boshqaruv", ig_user_id="bq1", ig_username="bq", ig_token="t", active=1)
+    c = db.ensure_conv(acc, "bq-ali", "ali", "Ali")
+    db.add_message(c["id"], "user", "operator kerak")
+    db.update_conv(c["id"], handoff_sent=1, last_user_at=iso(now()), lead_data={"interest": "Kitob"})
+
+    class A:
+        def dm_window_open(self, _): return True
+    ctl = ControlAgent(db, A(), tg=None)
+    assert ctl._t_dialogni_oqish(c["id"])["lid"] == {"interest": "Kitob"}
+    count = lambda: (db.period_report(1, acc)[0]["operator_kerak_dialoglar"], len(ctl._t_dialoglar(profil_id=acc, filtr="operator_kerak")))
+    assert count() == (1, 1)
+    db.add_message(c["id"], "operator", "Salom, yordam beraman")  # operator javob berdi: panelda ham belgi yo'qoladi
+    assert count() == (0, 0)
