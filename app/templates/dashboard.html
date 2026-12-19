@@ -65,7 +65,7 @@
     {% for l in leads %}
     <a class="list-row" href="/dialog/{{ l.conv_id|urlencode }}">{{ avatar(l.data.name or '#', l.phone|rang, 'sm round') }}
       <div class="grow"><div class="strong num">{{ l.phone }}</div><div class="small muted ellipsis">{{ l.account_name }}: {{ l.data.interest or 'Qiziqish aniqlanmagan' }}{% if l.data.region %}, {{ l.data.region }}{% endif %}</div></div>
-      <div class="meta-r">{% if l.status == 'sotildi' %}<span class="badge ok">{{ icon('check') }}sotildi</span>{% elif l.status == 'bolmadi' %}<span class="badge">bo'lmadi</span>{% else %}<span class="badge info">yangi</span>{% endif %}<span class="num" title="{{ l.created_at|vaqt }}">{{ l.created_at|qachon }}</span></div></a>
+      <div class="meta-r">{% if l.market %}<span class="badge ok">Shoxmarket</span>{% endif %}{% if l.status == 'sotildi' %}<span class="badge ok">{{ icon('check') }}sotildi</span>{% elif l.status == 'bolmadi' %}<span class="badge">bo'lmadi</span>{% else %}<span class="badge info">yangi</span>{% endif %}<span class="num" title="{{ l.created_at|vaqt }}">{{ l.created_at|qachon }}</span></div></a>
     {% else %}{{ empty('inbox', "Hali lid yo'q", "Agent telefon raqam olishi bilan lid shu yerda va Telegram guruhda paydo bo'ladi.") }}{% endfor %}
   </section>
 

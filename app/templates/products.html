@@ -3,7 +3,7 @@
 {% block body %}
 <header class="page-head">
   <div><h1>Mahsulotlar</h1><p class="num">Katalogda {{ total }} ta mahsulot. Agent narx va ma'lumotni shu yerdan oladi.</p></div>
-  <div class="row"><a class="btn ghost" href="#import">{{ icon('globe') }}Saytdan import</a><a class="btn" href="/mahsulot/0">{{ icon('plus') }}Mahsulot qo'shish</a></div>
+  <div class="row"><a class="btn ghost" href="/oqimlar">{{ icon('bag') }}Oqimlar</a><a class="btn ghost" href="#import">{{ icon('globe') }}Saytdan import</a><a class="btn" href="/mahsulot/0">{{ icon('plus') }}Mahsulot qo'shish</a></div>
 </header>
 {% if import_status.holat == 'ishlayapti' %}<div class="alert info" role="status">{{ icon('clock') }}<div>{{ import_status.url }} dan import ketmoqda. Bir-ikki daqiqadan keyin sahifani yangilang.</div></div>{% endif %}
 
@@ -38,7 +38,7 @@
 </section>
 
 <section class="card" id="import" aria-labelledby="imp-h">
-  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('globe') }}</span><div><h2 id="imp-h">Saytdan import</h2><p class="sub">Sayt manzilini bering: nomi, narxi, chegirmasi, rasmi va tavsifi olinadi. Har {{ site_sync_hours }} soatda o'zi yangilanadi.</p></div></div></div>
+  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('globe') }}</span><div><h2 id="imp-h">Saytdan import</h2><p class="sub">Sayt manzilini bering: nomi, narxi, chegirmasi, rasmi va tavsifi olinadi. Har {{ site_sync_hours if site_sync_hours > 1 }} soatda narx va holat o'zi yangilanadi.</p></div></div></div>
   {% if sites %}<div class="stack" style="margin-bottom:18px;gap:8px">{% for s in sites %}
     <div class="item-box">
       <div style="min-width:0"><a class="strong" href="{{ s.url }}" target="_blank" rel="noopener">{{ s.url.replace('https://','') }}</a>

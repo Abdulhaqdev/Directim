@@ -193,6 +193,49 @@ def lead_buttons(lead_id: int) -> Buttons:
     return [[("💰 Sotildi", f"lead:sold:{lead_id}"), ("🚫 Bo'lmadi", f"lead:lost:{lead_id}")]]
 
 
+def market_buttons(lead_id: int, product: dict | None, orders: list[dict]) -> Buttons:
+    """Shoxmarket tugmalari. product — hozir yuborishga tayyor mahsulot (bo'lmasa tanlash taklif qilinadi).
+    Mahsulot raqami tugmaning ichida: kartada nima ko'rinsa, aynan o'sha ketadi."""
+    rows: Buttons = [[(f"🔁 Qayta yuborish: {_short(o['product_name'])}", f"mk:force:{lead_id}:{o['product_id']}")]
+                     for o in orders if o["status"] == "noaniq"]
+    if product:
+        rows.append([(f"🛒 Shoxmarket: {_short(product['name'])}", f"mk:send:{lead_id}:{product['id']}")])
+        rows.append([("🔄 Boshqa mahsulot", f"mk:pick:{lead_id}:0"), ("📦 Tugagan", f"mk:out:{lead_id}:{product['id']}")])
+    else:
+        label = "➕ Yana mahsulot" if any(o["status"] == "yuborildi" for o in orders) else "🛒 Shoxmarket: mahsulotni tanlash"
+        rows.append([(label, f"mk:pick:{lead_id}:0")])
+    return rows
+
+
+def market_list_buttons(lead_id: int, products: list[dict], page: int, size: int = 8) -> Buttons:
+    pages = max(1, -(-len(products) // size))
+    page = min(max(page, 0), pages - 1)
+    rows: Buttons = [[(_short(p["name"], 44), f"mk:set:{lead_id}:{p['id']}")] for p in products[page * size:(page + 1) * size]]
+    nav = ([("◀️", f"mk:pick:{lead_id}:{page - 1}")] if page else []) + ([("▶️", f"mk:pick:{lead_id}:{page + 1}")] if page < pages - 1 else [])
+    return rows + ([nav] if nav else []) + [[("↩️ Orqaga", f"mk:back:{lead_id}")]]
+
+
+def market_lines(orders: list[dict], warning: str = "") -> list[str]:
+    """Lid kartasidagi Shoxmarket holati."""
+    out = []
+    for o in orders:
+        name, who = esc(o["product_name"]), esc(o.get("sent_by") or "")
+        if o["status"] == "yuborildi":
+            out.append(f"🛒 Shoxmarket'ga yuborildi: «{name}»" + (f" #{esc(o['market_id'])}" if o.get("market_id") else "") + f" — {who}")
+        elif o["status"] == "noaniq":
+            out.append(f"⚠️ «{name}»: Shoxmarket'dan javob kelmadi. Avval panelida tekshiring — {who}")
+        elif o["status"] == "xato":
+            out.append(f"⚠️ «{name}» yuborilmadi: {esc(o.get('message') or 'sababi aytilmadi')} — {who}")
+    if warning:
+        out.append(f"⚠️ Shoxmarket: {esc(warning)}")
+    return out
+
+
+def _short(text: str, limit: int = 30) -> str:
+    text = str(text or "")
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
 def handoff_message(account: dict, conv: dict, reason: str, last_text: str) -> str:
     lines = ["🙋 <b>OPERATOR KERAK</b> · AI shu dialogda to'xtadi", "",
              f"👤 <b>Mijoz:</b> {_who(conv)}",

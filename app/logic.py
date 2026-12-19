@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import media, telegram as tgfmt
+from . import market as mk, media, telegram as tgfmt
 from .ai import AI, CommentResult, DMResult, build_knowledge, comment_rules, dm_rules, followup_rules
 from .db import DB, MEDIA_TRIES, conv_key, iso, now, parse_iso, split_categories
 from .instagram import IGError, split_text
@@ -136,6 +136,7 @@ class Agent:
         self._pending_images: dict[str, list[str]] = {}
         self.media_dir: Path | None = None  # rasmlar papkasi (main.py beradi); bo'sh bo'lsa rasm saqlanmaydi
         self._media_busy: set[int] = set()
+        self.market: mk.Market | None = None  # Shoxmarket (main.py beradi)
         self._inflight_comments: set[str] = set()
         self._alerts: dict[str, object] = {}
         self._running: set[str] = set()       # javob hozir yozilayotgan dialoglar
@@ -706,6 +707,8 @@ class Agent:
             lead["phone"] = phone
             await self.tg.send(tgfmt.lead_message(profile.account, fresh, lead, source, update=True), profile.tg_chat)
         self.db.update_conv(conv_id, **updates)
+        if conv.get("lead_sent") and lead != (conv.get("lead_data") or {}):
+            await self._refresh_lead(profile, fresh, lead)
 
         if reply_text:
             try:
@@ -775,11 +778,81 @@ class Agent:
     async def send_lead(self, profile: Profile, conv: dict, lead: dict, source: str) -> int | None:
         """Lidni bazaga yozadi va Telegram'ga «Sotildi / Bo'lmadi» tugmalari bilan yuboradi."""
         lead_id = self.db.add_lead(profile.id, conv["id"], lead.get("phone") or conv.get("phone"), lead, source, tg_sent=False)
-        msg_id = await self.tg.send(tgfmt.lead_message(profile.account, conv, lead, source), profile.tg_chat,
-                                    buttons=tgfmt.lead_buttons(lead_id))
+        text, buttons = self._lead_card(self.db.get_lead(lead_id), profile.account, conv)
+        msg_id = await self.tg.send(text, profile.tg_chat, buttons=buttons)
         if msg_id:
             self.db.mark_lead_sent(lead_id, self._chat(profile), msg_id)
         return msg_id
+
+    async def _refresh_lead(self, profile: Profile, conv: dict, data: dict) -> None:
+        """Lid yuborilgach raqam yoki mahsulot aniqlashsa, guruhdagi kartani ham yangilaydi (Shoxmarket'ga to'g'risi ketsin)."""
+        before = self.db.last_lead(conv["id"])
+        lead = self.db.update_last_lead(conv["id"], conv.get("phone"), data)
+        if lead and lead != before and lead.get("tg_message_id"):
+            text, buttons = self._lead_card(lead, profile.account, conv)
+            await self.tg.edit(lead["tg_chat_id"], lead["tg_message_id"], text, buttons=buttons)
+
+    def _lead_product(self, lead: dict) -> dict | None:
+        return self.db.get_product(lead["data"].get("product_id"))
+
+    def _lead_card(self, lead: dict, account: dict, conv: dict, chosen: dict | None = None) -> tuple[str, tgfmt.Buttons | None]:
+        """Telegram'dagi lid kartasi: matni, natijalari va tugmalari. chosen — operator ro'yxatdan tanlagan mahsulot."""
+        text = tgfmt.lead_message(account, conv, lead["data"], lead["source"])
+        closed = lead.get("status") in ("sotildi", "bolmadi")
+        buttons = [] if closed else tgfmt.lead_buttons(lead["id"])
+        notes = []
+        if self.market and self.market.enabled and lead.get("status") != "bolmadi":
+            orders = self.db.market_orders(lead["id"])
+            done = {o["product_id"] for o in orders if o["status"] in ("yuborildi", "noaniq") and o["phone"] == lead["phone"]}
+            product = chosen or self._lead_product(lead)
+            if product and product["id"] in done:
+                product = None
+            reason = mk.problem(product) if product else None
+            notes = tgfmt.market_lines(orders, reason or "")
+            if not (closed and done):
+                buttons = buttons + tgfmt.market_buttons(lead["id"], None if reason else product, orders)
+        if closed:
+            who = tgfmt.esc(lead.get("closed_by") or "")
+            notes.append(f"💰 Sotildi — {who}" if lead["status"] == "sotildi" else f"🚫 Bo'lmadi — {who}")
+        return (tgfmt.stamp(text, "\n".join(notes)) if notes else text), (buttons or None)
+
+    async def _market_callback(self, parts: list[str], who: str, chat_id: str, message_id: int | None) -> str:
+        """Shoxmarket tugmalari: mk:<amal>:<lid>[:<mahsulot yoki sahifa>]. Ekranda qisqa ko'rinadigan javobni qaytaradi."""
+        action, lead = parts[1], self.db.get_lead(int(parts[2]))
+        if not lead or not self.market:
+            return "Lid topilmadi"
+        arg = int(parts[3]) if len(parts) > 3 else 0
+        account = self.db.get_account(lead["account_id"]) or {}
+        conv = self.db.get_conv(lead["conv_id"]) or {"id": lead["conv_id"], "phone": lead["phone"]}
+        product = self.db.get_product(arg) if action in ("send", "force", "set", "out") else None
+        toast, chosen = "", None
+        if action == "pick":
+            items = self.market.sendable(self.db.list_products(split_categories(account.get("categories"))))
+            if not items:
+                return "Oqim kiritilgan mahsulot yo'q. Panel → Mahsulotlar → Oqimlar"
+            text, _ = self._lead_card(lead, account, conv)
+            await self.tg.edit(chat_id, message_id, text, buttons=tgfmt.market_list_buttons(lead["id"], items, arg))
+            return ""
+        if action in ("send", "force"):
+            data = lead["data"]
+            name = data.get("name") or conv.get("name") or conv.get("username") or "Mijoz"
+            res = await self.market.send(lead, product, name, lead["phone"], who, force=action == "force")
+            if res.status == "yuborildi":
+                toast = "Shoxmarket'ga yuborildi ✓"
+                self.db.log("lid", f"Shoxmarket: «{product['name']}» yuborildi ({who})", lead["account_id"])
+            else:
+                toast = res.message if res.status != "noaniq" else "Javob kelmadi — Shoxmarket panelida tekshiring"
+                if res.status == "xato":
+                    chosen = self.db.get_product(arg)
+        elif action == "set":
+            chosen = product
+        elif action == "out" and product:
+            self.db.update_product(product["id"], in_stock=0)
+            self.db.log("katalog", f"«{product['name']}» tugagan deb belgilandi ({who})", lead["account_id"])
+            toast = "Tugagan deb belgilandi. Qaytarish: panel → Mahsulotlar"
+        text, buttons = self._lead_card(self.db.get_lead(lead["id"]), account, conv, chosen)
+        await self.tg.edit(chat_id, message_id, text, buttons=buttons)
+        return toast
 
     async def send_due_reminders(self) -> int:
         """«Keyinroq» bosilgan savollarni vaqti kelganda qayta yuboradi."""
@@ -946,10 +1019,12 @@ class Agent:
                     profile = self.profiles.get(lead["account_id"])
                     conv = self.db.get_conv(lead["conv_id"]) or {}
                     if profile:
-                        await self.tg.edit(chat_id, message_id, tgfmt.stamp(
-                            tgfmt.lead_message(profile.account, conv, lead["data"], lead["source"]), note))
+                        text, buttons = self._lead_card(self.db.get_lead(lead["id"]), profile.account, conv)
+                        await self.tg.edit(chat_id, message_id, text, buttons=buttons)
                         note = ""
                     self.db.log("lid", f"{conv.get('username') or lead['phone']}: {status} ({who})", lead["account_id"])
+            elif kind == "mk" and len(parts) >= 3:
+                toast = await self._market_callback(parts, who, chat_id, message_id)
             elif kind == "gap" and len(parts) == 3:
                 gap = self.db.get_gap(int(parts[2]))
                 if gap:
@@ -1325,8 +1400,8 @@ class Agent:
             if chat in down or not self.tg.ready(chat):
                 continue
             conv = self.db.get_conv(lead["conv_id"]) or {"id": lead["conv_id"], "phone": lead["phone"]}
-            msg_id = await self.tg.send(tgfmt.lead_message(account, conv, lead["data"], lead["source"]), chat,
-                                        buttons=tgfmt.lead_buttons(lead["id"]))
+            text, buttons = self._lead_card(lead, account, conv)
+            msg_id = await self.tg.send(text, chat, buttons=buttons)
             if not msg_id:
                 down.add(chat)  # bu guruh hozir qabul qilmayapti — qolganini keyingi safar
                 continue

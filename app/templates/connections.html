@@ -2,7 +2,7 @@
 {% block title %}Ulanishlar{% endblock %}
 {% block body %}
 <header class="page-head"><div><h1>Ulanishlar</h1><p>Kalitlar shu yerda kiritiladi, fayl tahrirlash shart emas. Maxfiy maydonni bo'sh qoldirsangiz, eskisi saqlanib qoladi.</p></div></header>
-<nav class="jump" aria-label="Sahifa bo'limlari"><a href="#claude">Claude</a><a href="#telegram">Telegram</a><a href="#instagram">Instagram</a></nav>
+<nav class="jump" aria-label="Sahifa bo'limlari"><a href="#claude">Claude</a><a href="#telegram">Telegram</a><a href="#instagram">Instagram</a><a href="#shoxmarket">Shoxmarket</a></nav>
 
 <section class="card" id="claude" aria-labelledby="claude-h">
   <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('brain') }}</span><div><h2 id="claude-h">Claude (AI)</h2><p class="sub">Agent mijozlarga shu orqali javob yozadi.</p></div></div>
@@ -69,5 +69,15 @@
     <div class="field tight"><span class="hint">Business login, OAuth redirect URI</span>{{ copy_field(callback_url, 'Avval server manzilini kiriting') }}</div>
     <div class="alert info" style="margin:0">{{ icon('info') }}<div>Webhooks bo'limida <b>messages</b> va <b>comments</b> maydonlariga obuna bo'ling. Instagram akkauntlaringizni «App roles, Instagram testers» ga qo'shing yoki ilovani Live rejimiga o'tkazing.</div></div>
   </div>
+</section>
+
+<section class="card" id="shoxmarket" aria-labelledby="sh-h">
+  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('bag') }}</span><div><h2 id="sh-h">Shoxmarket</h2><p class="sub">Lidni Telegram'dagi tugma bilan mahsulotning o'z oqimiga yuborish uchun.</p></div></div>
+  {% if env.shox_api_key %}<span class="badge ok"><span class="dot ok"></span>kalit kiritilgan</span>{% else %}<span class="badge warn">kalit kerak</span>{% endif %}</div>
+  <form method="post" action="/ulanishlar" class="row nowrap">
+    <input type="password" name="shox_api_key" aria-label="Shoxmarket API kaliti" placeholder="{{ mask(env.shox_api_key) or 'admin.shoxmarket.uz profilidagi API kalit' }}" autocomplete="off">
+    <button class="btn">Saqlash</button>
+  </form>
+  <a class="btn sm ghost" href="/oqimlar" style="margin-top:12px">Mahsulot oqimlarini kiritish</a>
 </section>
 {% endblock %}

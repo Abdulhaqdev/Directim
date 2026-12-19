@@ -93,6 +93,22 @@ CREATE TABLE IF NOT EXISTS media (            -- xabardagi rasmlar (fayllar data
     link TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_media_message ON media(message_id);
+CREATE TABLE IF NOT EXISTS market_orders (    -- Shoxmarket'ga yuborilgan lidlar (bitta lidda bir nechta mahsulot bo'lishi mumkin)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lead_id INTEGER,
+    product_id INTEGER,
+    product_name TEXT,
+    phone TEXT,
+    offer_id TEXT,
+    stream TEXT,
+    status TEXT,                              -- yuborilmoqda | yuborildi | xato | noaniq (javob kelmagan)
+    market_id TEXT,                           -- Shoxmarket bergan buyurtma raqami
+    message TEXT,
+    sent_by TEXT,
+    created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_market_phone ON market_orders(phone, offer_id);
+CREATE INDEX IF NOT EXISTS idx_market_lead ON market_orders(lead_id);
 CREATE TABLE IF NOT EXISTS comments (
     id TEXT PRIMARY KEY,
     account_id INTEGER,
@@ -181,7 +197,7 @@ CREATE TABLE IF NOT EXISTS control_actions (    -- tasdiq kutayotgan / bajarilga
 """
 
 PRODUCT_FIELDS = ("name", "category", "price", "price_note", "description", "variants", "in_stock",
-                  "keywords", "template", "post_ids", "source", "old_price", "image_url", "source_url")
+                  "keywords", "template", "post_ids", "source", "old_price", "image_url", "source_url", "stream")
 ACCOUNT_FIELDS = ("name", "ig_user_id", "ig_username", "ig_token", "tg_chat_id", "categories",
                   "business_text", "settings_yaml", "active")
 
@@ -244,7 +260,9 @@ class DB:
                 if col not in existing:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
             pcols = {r[1] for r in self.conn.execute("PRAGMA table_info(products)").fetchall()}
-            for col, typ in (("old_price", "INTEGER"), ("image_url", "TEXT"), ("source_url", "TEXT")):
+            for col, typ in (("old_price", "INTEGER"), ("image_url", "TEXT"), ("source_url", "TEXT"),
+                             ("stream", "TEXT"),                  # Shoxmarket oqimi kaliti
+                             ("stock_lock", "INTEGER DEFAULT 0")):  # 1 = «tugagan» deb qo'lda belgilangan, sayt yangilanishi qaytarmaydi
                 if col not in pcols:
                     self.conn.execute(f"ALTER TABLE products ADD COLUMN {col} {typ}")
             self.conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(conv_id, created_at, id)")
@@ -333,7 +351,9 @@ class DB:
                     name = f"{name} ({source.removeprefix('sayt:')})"
         if existing:
             fields = dict(price=price, old_price=old_price, image_url=image_url or existing.get("image_url"),
-                          in_stock=1, source_url=source_url)
+                          source_url=source_url)
+            if not existing.get("stock_lock"):
+                fields["in_stock"] = 1
             if not existing.get("description"):
                 fields["description"] = description
             if not keep_category:
@@ -447,8 +467,39 @@ class DB:
         if isinstance(data.get("post_ids"), list):
             data["post_ids"] = json.dumps(data["post_ids"])
         data["updated_at"] = iso()
+        if "in_stock" in data:  # qo'lda «tugagan» qilinsa sayt yangilanishi qaytarmaydi; shunchaki saqlash hisobga olinmaydi
+            was = (self._one("SELECT in_stock FROM products WHERE id=?", (product_id,)) or {}).get("in_stock")
+            if data["in_stock"]:
+                data["stock_lock"] = 0
+            elif was:
+                data["stock_lock"] = 1
         cols = ", ".join(f"{k}=?" for k in data)
         self._exec(f"UPDATE products SET {cols} WHERE id=?", (*data.values(), product_id))
+
+    def set_out_of_site(self, product_id: int) -> None:
+        """Saytdan yo'qolgan mahsulot: «tugagan», saytga qaytsa o'zi yana sotuvga chiqadi."""
+        self._exec("UPDATE products SET in_stock=0, updated_at=? WHERE id=?", (iso(), product_id))
+
+    def set_offer(self, product_id: int, number: str) -> None:
+        """Mahsulotni Shoxmarket raqamiga bog'laydi (narx va holat saytdan yangilanib turadi); bo'sh — bog'lanishni uzadi.
+        Shu raqam bilan saytdan yuklangan nusxa bo'lsa, u shu mahsulotga qo'shib yuboriladi."""
+        if not number:
+            self._exec("UPDATE products SET source_url=NULL, source='qolda' WHERE id=?", (product_id,))
+            return
+        url = f"https://shoxmarket.uz/product/{int(number)}"
+        copies = self._all("SELECT * FROM products WHERE source_url=? AND id<>?", (url, product_id))
+        for copy in copies:
+            if any(copy.get(k) for k in ("template", "keywords", "variants", "price_note")) or copy.get("post_ids") not in (None, "", "[]"):
+                raise ValueError(f"{int(number)}-raqam «{copy['name']}» mahsulotiga bog'langan")  # qo'lda sozlangan — o'chirmaymiz
+        for copy in copies:
+            own = self.get_product(product_id) or {}
+            fill = {k: copy[k] for k in ("stream", "image_url", "description", "price", "old_price") if copy.get(k) and not own.get(k)}
+            if fill:
+                self.update_product(product_id, **fill)
+            for table in ("memory", "gaps", "market_orders"):
+                self._exec(f"UPDATE {table} SET product_id=? WHERE product_id=?", (product_id, copy["id"]))
+            self.delete_product(copy["id"])
+        self._exec("UPDATE products SET source_url=?, source='sayt:shoxmarket.uz' WHERE id=?", (url, product_id))
 
     def delete_product(self, product_id: int) -> None:
         # Xotira yo'qolmasin: mahsulotga bog'langan javoblar umumiy javobga aylanadi
@@ -759,8 +810,49 @@ class DB:
             row["data"] = json.loads(row.get("data") or "{}")
         return row
 
+    def last_lead(self, conv_id: str) -> dict | None:
+        row = self._one("SELECT id FROM leads WHERE conv_id=? ORDER BY id DESC LIMIT 1", (conv_id,))
+        return self.get_lead(row["id"]) if row else None
+
+    def update_last_lead(self, conv_id: str, phone: str | None, data: dict) -> dict | None:
+        """Raqam tuzatilsa yoki tafsilot aniqlansa oxirgi lid yozuvi yangilanadi. Lid olingan mahsulot o'zgarmaydi."""
+        lead = self.last_lead(conv_id)
+        if not lead:
+            return None
+        new = {**lead["data"], **{k: v for k, v in data.items() if v and k in ("phone", "name", "for_whom", "region")}}
+        for key in ("product_id", "interest"):
+            new[key] = new.get(key) or data.get(key)
+        self._exec("UPDATE leads SET phone=?, data=? WHERE id=?", (phone or lead["phone"], json.dumps(new, ensure_ascii=False), lead["id"]))
+        return self.get_lead(lead["id"])
+
     def set_lead_status(self, lead_id: int, status: str, by: str | None = None) -> None:
         self._exec("UPDATE leads SET status=?, closed_at=?, closed_by=? WHERE id=?", (status, iso(), by, lead_id))
+
+    # --- Shoxmarket'ga yuborilgan lidlar ---
+    def reserve_market_order(self, lead: dict, product: dict, phone: str, offer: str, who: str, days: int,
+                             force: bool = False) -> tuple[int | None, dict | None]:
+        """(yangi yozuv id, None) yoki (None, avvalgi yuborish). force — javobi kelmagan yuborishni qaytarishga ruxsat."""
+        stuck = iso(now() - timedelta(minutes=2))  # server yuborish paytida o'chib qolgan — natija noma'lum
+        self._exec("UPDATE market_orders SET status='noaniq' WHERE status='yuborilmoqda' AND created_at<?", (stuck,))
+        earlier = self._one("SELECT * FROM market_orders WHERE phone=? AND offer_id=? AND created_at>? "
+                            "AND status IN ('yuborilmoqda','yuborildi','noaniq') ORDER BY id DESC LIMIT 1",
+                            (phone, offer, iso(now() - timedelta(days=days))))
+        if earlier and not (force and earlier["status"] == "noaniq"):
+            return None, earlier
+        if earlier:
+            self._exec("UPDATE market_orders SET status='xato', message='qayta yuborildi' WHERE id=?", (earlier["id"],))
+        cur = self._exec("INSERT INTO market_orders(lead_id, product_id, product_name, phone, offer_id, stream, status, sent_by, created_at) "
+                         "VALUES (?,?,?,?,?,?,'yuborilmoqda',?,?)",
+                         (lead["id"], product["id"], product["name"], phone, offer, product["stream"], who, iso()))
+        return int(cur.lastrowid), None
+
+    def finish_market_order(self, order_id: int, status: str, market_id: str, message: str) -> None:
+        self._exec("UPDATE market_orders SET status=?, market_id=?, message=? WHERE id=?", (status, market_id, message, order_id))
+
+    def market_orders(self, lead_id: int) -> list[dict]:
+        """Lid bo'yicha har mahsulotning oxirgi holati."""
+        latest = {r["product_id"]: r for r in self._all("SELECT * FROM market_orders WHERE lead_id=? ORDER BY id", (lead_id,))}
+        return sorted(latest.values(), key=lambda r: r["id"])
 
     def lead_stats(self, days: int = 30) -> dict:
         since = iso(now() - timedelta(days=days))
@@ -775,7 +867,7 @@ class DB:
 
     def list_leads(self, limit: int = 100) -> list[dict]:
         rows = self._all(
-            "SELECT l.*, a.name AS account_name FROM leads l LEFT JOIN accounts a ON a.id=l.account_id ORDER BY l.id DESC LIMIT ?",
+            "SELECT l.*, a.name AS account_name, EXISTS(SELECT 1 FROM market_orders o WHERE o.lead_id=l.id AND o.status='yuborildi') AS market FROM leads l LEFT JOIN accounts a ON a.id=l.account_id ORDER BY l.id DESC LIMIT ?",
             (limit,),
         )
         for r in rows:

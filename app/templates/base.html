@@ -11,7 +11,7 @@
 </head>
 {% set on = {
   'dashboard.html': 'home', 'control.html': 'control', 'inbox.html': 'dialogs', 'comments.html': 'comments',
-  'gaps.html': 'gaps', 'products.html': 'products', 'product.html': 'products', 'memory.html': 'memory',
+  'gaps.html': 'gaps', 'products.html': 'products', 'streams.html': 'products', 'product.html': 'products', 'memory.html': 'memory',
   'profiles.html': 'profiles', 'profile.html': 'settings', 'connections.html': 'connections', 'simulate.html': 'simulate'
 }.get(page) %}
 {% set todo = attention.get(cur.id, {}) if cur else {} %}

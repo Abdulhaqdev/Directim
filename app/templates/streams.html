@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% from "_icons.html" import icon %}{% from "_ui.html" import empty %}
+{% block title %}Shoxmarket oqimlari{% endblock %}
+{% block body %}
+<a class="back" href="/mahsulotlar">{{ icon('arrow-left', 'sm') }}Mahsulotlar</a>
+<header class="page-head"><div><h1>Shoxmarket oqimlari</h1><p class="num">{{ ready }} ta mahsulot yuborishga tayyor. Lid har doim shu yerda yozilgan oqimga ketadi.</p></div></header>
+{% if not has_key %}<div class="alert info">{{ icon('info') }}<div>API kalit kiritilmaguncha Telegram'da Shoxmarket tugmasi chiqmaydi. <a class="strong" href="/ulanishlar#shoxmarket">Kalitni kiritish</a></div></div>{% endif %}
+{% if rows %}
+<form method="post" action="/oqimlar" data-guard>
+<section class="card flush" aria-label="Mahsulotlar va oqimlar">
+  <div class="streams-head small muted" aria-hidden="true"><span>Mahsulot</span><span>Raqami</span><span>Oqim kaliti</span><span>Holat</span></div>
+  {% for p in rows %}
+  <div class="stream-row">
+    <div class="s-name"><a class="strong" href="/mahsulot/{{ p.id }}">{{ p.name }}</a><div class="small muted num">{{ p.category }}{% if p.price %}, {{ '{:,}'.format(p.price).replace(',', ' ') }} so'm{% endif %}</div></div>
+    <input type="text" inputmode="numeric" name="raqam_{{ p.id }}" value="{{ p.offer or '' }}" placeholder="Raqami" aria-label="{{ p.name }}: Shoxmarket raqami" autocomplete="off">
+    <input type="text" name="oqim_{{ p.id }}" value="{{ p.stream or '' }}" placeholder="Oqim kaliti" aria-label="{{ p.name }}: oqim kaliti" autocomplete="off" spellcheck="false">
+    <div class="s-state">{% if not p.problem %}<span class="badge ok">tayyor</span>{% elif not p.offer %}<span class="badge">bog'lanmagan</span>{% elif not p.in_stock %}<span class="badge warn">tugagan</span>{% else %}<span class="badge info">oqim kerak</span>{% endif %}</div>
+  </div>
+  {% endfor %}
+</section>
+<p class="small muted">Raqam mahsulot manzilining oxirida turadi: shoxmarket.uz/product/<b>15</b>. Raqam kiritilsa, narx va holat saytdan yangilanib turadi.</p>
+<div class="form-actions stick"><button class="btn">Saqlash</button></div>
+</form>
+{% else %}{{ empty('box', "Hali mahsulot yo'q", "Avval Mahsulotlar sahifasida shoxmarket.uz dan import qiling.") }}{% endif %}
+{% endblock %}

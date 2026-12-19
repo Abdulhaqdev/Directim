@@ -90,6 +90,8 @@ class FakeTG:
     async def edit(self, chat_id, message_id, text, buttons=None):
         self.edits = getattr(self, "edits", [])
         self.edits.append((chat_id, message_id, text))
+        self.edit_buttons = getattr(self, "edit_buttons", [])
+        self.edit_buttons.append(buttons)
         return True
 
     async def answer_callback(self, callback_id, text=""):

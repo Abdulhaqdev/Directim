@@ -29,6 +29,7 @@ from . import instagram as iglib
 from .instagram import Instagram, verify_signature
 from .jobs import Job, run_job
 from .logic import Agent
+from .market import Market, offer_id, problem
 from .settings import CONFIG_DIR, ROOT, default_settings_yaml, env, validate_yaml_dict
 from . import telegram as tgfmt
 from .telegram import Telegram
@@ -43,7 +44,7 @@ db = DB(env.db_path)
 
 # Paneldagi «Ulanishlar» sahifasida kiritilgan kalitlar .env'dagidan ustun turadi
 RUNTIME_KEYS = ("anthropic_api_key", "telegram_bot_token", "telegram_chat_id", "telegram_admin_ids", "ig_app_id",
-                "ig_app_secret", "ig_config_id", "ig_verify_token", "public_url", "telegram_webhook_secret")
+                "ig_app_secret", "ig_config_id", "ig_verify_token", "public_url", "telegram_webhook_secret", "shox_api_key")
 for _key in RUNTIME_KEYS:
     if db.kv_get(f"cfg:{_key}"):
         setattr(env, _key, db.kv_get(f"cfg:{_key}"))
@@ -98,6 +99,7 @@ def bootstrap() -> None:
 bootstrap()
 agent = Agent(db, tg, ai, make_ig, env.reply_debounce_seconds)
 agent.media_dir = Path(env.db_path).resolve().parent / "media"
+agent.market = Market(db, lambda: env.shox_api_key, env.shox_endpoint)
 control = ControlAgent(db, agent, tg, telegram_chat=lambda: env.telegram_chat_id)
 
 
@@ -480,7 +482,7 @@ async def connections_save(request: Request, _: str = Depends(admin)):
         if key not in form:
             continue
         value = str(form.get(key) or "").strip()
-        if not value and key in ("anthropic_api_key", "telegram_bot_token", "ig_app_secret"):
+        if not value and key in ("anthropic_api_key", "telegram_bot_token", "ig_app_secret", "shox_api_key"):
             continue  # maxfiy maydon bo'sh qoldirilsa — eskisi saqlanadi
         if key == "public_url":
             value = value.rstrip("/")
@@ -994,6 +996,41 @@ async def products_sheets(url: str = Form(""), _: str = Depends(admin)):
     except Exception as e:  # noqa: BLE001
         return back("/mahsulotlar", xato=f"Jadvalni o'qib bo'lmadi: {e}. Jadval «Havolaga ega hamma ko'ra oladi» bo'lishi kerak.")
     return back("/mahsulotlar", ok=f"Google Sheets ulandi: {count} ta mahsulot. Har {env.catalog_sync_minutes} daqiqada yangilanadi.")
+
+
+# --- Shoxmarket oqimlari: qaysi mahsulot qaysi oqimga ketadi ---
+@app.get("/oqimlar")
+async def streams_page(request: Request, _: str = Depends(admin), xato: str = "", ok: str = ""):
+    rows = [{**p, "offer": offer_id(p), "problem": problem(p)} for p in db.list_products()]
+    rows.sort(key=lambda p: (p["offer"] is None, p["category"] or "", p["name"] or ""))
+    return render(request, "streams.html", rows=rows, ready=sum(p["problem"] is None for p in rows), has_key=agent.market.enabled, xato=xato, ok=ok)
+
+
+@app.post("/oqimlar")
+async def streams_save(request: Request, _: str = Depends(admin)):
+    form, changed, errors = await request.form(), 0, []
+    for p in db.list_products():
+        if f"oqim_{p['id']}" not in form:
+            continue
+        p = db.get_product(p["id"])
+        if p is None:
+            continue  # shu saqlashda boshqa mahsulotga qo'shib yuborilgan nusxa
+        stream, number = str(form[f"oqim_{p['id']}"]).strip(), str(form.get(f"raqam_{p['id']}", "")).strip()
+        if number and not (number.isascii() and number.isdigit() and len(number) < 9):
+            errors.append(f"«{p['name']}»: raqam faqat sondan iborat bo'lishi kerak")
+            continue
+        touched = False
+        if stream != (p.get("stream") or ""):
+            db.update_product(p["id"], stream=stream)
+            touched = True
+        if number != (offer_id(p) or "") and (number or offer_id(p)):
+            try:
+                db.set_offer(p["id"], number)
+                touched = True
+            except ValueError as e:
+                errors.append(f"«{p['name']}»: {e}")
+        changed += touched
+    return back("/oqimlar", xato="; ".join(errors[:3]) or None, ok=f"Saqlandi: {changed} ta mahsulot o'zgardi")
 
 
 # --- Saytdan import (shoxmarket.uz va boshqalar) ---

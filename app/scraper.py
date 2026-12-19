@@ -362,6 +362,7 @@ async def import_site(db: DB, start_url: str, ai=None, category: str = "", max_p
         report.found_urls = len(urls)
         pages = await asyncio.gather(*(fetcher.get(u) for u in urls))
         seen: set[str] = set()
+        unread: set[str] = set()  # oldin mahsulot bo'lgan, endi ochildi-yu, ichida mahsulot topilmadi
         ai_down = False
         for url, (status, html) in zip(urls, pages):
             if status != 200:
@@ -381,6 +382,8 @@ async def import_site(db: DB, start_url: str, ai=None, category: str = "", max_p
                 continue
             if product is None or TEST_NAMES.match(product.name.strip()):
                 report.skipped.append(url)
+                if product is None and url in known:
+                    unread.add(url)
                 continue
             target = category or category_map.get((product.category or "").lower(), product.category) or "Umumiy"
             if target.strip() == "-":
@@ -396,6 +399,9 @@ async def import_site(db: DB, start_url: str, ai=None, category: str = "", max_p
                 report.imported += 1
             else:
                 report.updated += 1
+        if len(unread) > len(seen):  # ko'pi birdan yo'qolgan: «texnik ishlar» sahifasi yoki sayt o'zgargan — sotuvdan olmaymiz
+            seen |= unread
+            report.errors.append(f"{len(unread)} ta sahifada mahsulot topilmadi, sayt vaqtincha ishlamayotgan bo'lishi mumkin")
         # Avval shu saytdan olingan, endi topilmagan mahsulotlar — "tugagan"
         if urls and complete:
             report.out_of_stock = db.mark_missing_scraped(source, seen)
@@ -405,7 +411,8 @@ async def import_site(db: DB, start_url: str, ai=None, category: str = "", max_p
     finally:
         if own_fetcher:
             await fetcher.aclose()
-    db.log("katalog", report.summary())
+    if report.imported or report.out_of_stock or report.errors:  # har soatda «o'zgarish yo'q» deb jurnalni to'ldirmaymiz
+        db.log("katalog", report.summary())
     return report
 
 

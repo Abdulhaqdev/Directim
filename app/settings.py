@@ -52,7 +52,10 @@ class Env:
     # Katalog
     catalog_csv_url: str = os.getenv("CATALOG_CSV_URL", "")             # Google Sheets → CSV havola
     catalog_sync_minutes: int = int(os.getenv("CATALOG_SYNC_MINUTES", "30"))
-    site_sync_hours: int = int(os.getenv("SITE_SYNC_HOURS", "24"))           # saytlardan narxlarni yangilash
+    site_sync_hours: int = int(os.getenv("SITE_SYNC_HOURS", "1"))            # saytlardan narx va qoldiqni yangilash
+    # Shoxmarket: lidlarni oqimga yuborish
+    shox_api_key: str = os.getenv("SHOX_API_KEY", "")
+    shox_endpoint: str = os.getenv("SHOX_ENDPOINT", "https://api.shoxmarket.uz/create")
     # Panel
     admin_password: str = os.getenv("ADMIN_PASSWORD", "")
     # Maxfiylik siyosati sahifasidagi aloqa (Meta App Review uchun ochiq sahifa)
