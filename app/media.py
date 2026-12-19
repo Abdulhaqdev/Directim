@@ -14,7 +14,7 @@ from .db import parse_iso
 log = logging.getLogger("media")
 
 MAX_BYTES = 15_000_000
-KINDS = ("image", "ig_post", "share")          # shu turdagi ilovalarda rasm bo'lishi mumkin (video kelsa saqlanmaydi)
+KINDS = {"image": "image", "ig_post": "post", "share": "post", "ig_reel": "reels", "reel": "reels"}
 TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp"}
 PHOTO_NOTE = "[Mijoz rasm yubordi]"
 MATCH_SECONDS = 180                            # bazadagi va Instagram'dagi vaqt farqi (webhook kechikib kelishi mumkin)
@@ -41,10 +41,33 @@ def is_meta_url(url: str) -> bool:
     return u.scheme == "https" and any(host == h or host.endswith("." + h) for h in _META_HOSTS)
 
 
-def urls_of(message: dict) -> list[str]:
-    """Webhook xabaridagi rasm bo'lishi mumkin bo'lgan havolalar."""
-    urls = [(a.get("payload") or {}).get("url") for a in message.get("attachments") or [] if a.get("type") in KINDS]
-    return [u for u in urls if u]
+def is_instagram_link(url: str | None) -> bool:
+    u = urlparse(url or "")
+    return u.scheme == "https" and (u.hostname or "").lower() in ("www.instagram.com", "instagram.com")
+
+
+def attachments_of(message: dict) -> list[dict]:
+    """Webhook xabaridagi rasm, post va reelslar: [{"url", "kind", "post_id", "title"}]."""
+    out, seen = [], set()
+    for a in message.get("attachments") or []:
+        kind, p = KINDS.get(a.get("type")), a.get("payload") or {}
+        if not kind or not p.get("url"):
+            continue
+        if kind == "image":
+            out.append({"url": p["url"], "kind": kind})
+            continue
+        post_id = str(p.get("ig_post_media_id") or p.get("reel_video_id") or p.get("id") or "")
+        if (post_id or p["url"]) in seen:  # bitta post «share» va «ig_post» bo'lib ikki marta kelishi mumkin
+            continue
+        seen.add(post_id or p["url"])
+        out.append({"url": p["url"], "kind": kind, "post_id": post_id or None, "title": str(p.get("title") or "").strip()[:2000] or None})
+    return out
+
+
+def same_caption(a: str | None, b: str | None) -> bool:
+    """Post matni bir xilmi (Instagram ulashilgan post matnini qisqartirib berishi mumkin)."""
+    a, b = (" ".join(str(t or "").split()).rstrip(".… ") for t in (a, b))
+    return a == b != "" or (min(len(a), len(b)) >= 20 and (a.startswith(b) or b.startswith(a)))
 
 
 def save(folder: Path, data: bytes, ext: str) -> str:

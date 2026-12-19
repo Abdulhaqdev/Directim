@@ -58,6 +58,10 @@ class FakeIG:
         return ("image/jpeg", "AAAA")
 
     files: dict = {}
+    info: dict = {}
+
+    async def post_info(self, media_id):
+        return self.info.get(media_id, {})
 
     async def fetch_media(self, url):
         return self.files.get(url)

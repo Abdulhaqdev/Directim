@@ -5,6 +5,7 @@ import re
 from datetime import timedelta, timezone
 
 from .db import now, parse_iso
+from .media import is_meta_url
 
 TASHKENT = timezone(timedelta(hours=5))
 MONTHS = ("yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr")
@@ -86,6 +87,14 @@ def preview(text: str | None) -> str:
     return body or ", ".join(dict.fromkeys(notes))
 
 
+def post_card(m: dict) -> dict:
+    """Ulashilgan post/reels kartasi. Begona postning Instagram havolasi berilmaydi — o'rniga faylning o'zi ochiladi."""
+    reels = m["kind"] == "reels"
+    link = m["link"] or (m["url"] if not m["file"] and is_meta_url(m["url"]) else None)
+    return {"label": "Reels" if reels else "Post", "title": m["title"], "image": m["id"] if m["file"] else None, "link": link,
+            "action": "Instagram'da ochish" if m["link"] else ("Videoni ochish" if reels else "Postni ochish")}
+
+
 def thread(messages: list[dict], media: dict[int, list[dict]] | None = None) -> list[dict]:
     """Xabarlar ketma-ketligi: vaqt ajratgichlari va bir tomonning ketma-ket xabarlaridan iborat guruhlar."""
     out: list[dict] = []
@@ -98,9 +107,12 @@ def thread(messages: list[dict], media: dict[int, list[dict]] | None = None) -> 
         notes, body = message_parts(m["text"])
         if out[-1]["kind"] != m["role"]:
             out.append({"kind": m["role"], "items": []})
-        images = [x["id"] for x in (media or {}).get(m.get("id"), [])]
-        if images:  # rasmning o'zi ko'rinib turibdi
-            notes = [n for n in notes if n not in ("Rasm yubordi", "Media")]
-        out[-1]["items"].append({"notes": notes, "body": body, "images": images, "source": m["source"], "at": m["created_at"]})
+        saved = (media or {}).get(m.get("id"), [])
+        images = [x["id"] for x in saved if x["kind"] == "image" and x["file"]]
+        posts = [post_card(x) for x in saved if x["kind"] != "image"]
+        # rasm yoki postning o'zi ko'rinib turibdi — «... yubordi» yozuvi ortiqcha
+        hide = (["Rasm yubordi"] if images else []) + (["Post yubordi", "Reels yubordi"] if posts else []) + (["Media"] if saved else [])
+        notes = [n for n in notes if n not in hide]
+        out[-1]["items"].append({"notes": notes, "body": body, "images": images, "posts": posts, "source": m["source"], "at": m["created_at"]})
         out[-1]["at"] = m["created_at"]
     return out

@@ -57,6 +57,10 @@
           {% if m.source == 'comment' and g.kind != 'user' %}<div class="note">Kommentiga javoban Direct'ga yozildi</div>{% elif m.source == 'followup' %}<div class="note">Eslatma</div>{% elif m.source == 'xotira' %}<div class="note">Siz bergan javob yetkazildi</div>{% endif %}
           {% for n in m.notes %}{% if m.body or 'yubordi' not in n %}<div class="note">{{ n }}</div>{% else %}<div class="msg media" title="{{ m.at|vaqt }}">{{ icon('image', 'sm') }}{{ n }}</div>{% endif %}{% endfor %}
           {% for i in m.images %}<button type="button" class="photo" data-zoom="/media/{{ i }}" aria-label="Rasmni kattalashtirish"><img src="/media/{{ i }}" alt="{{ 'Mijoz yuborgan rasm' if g.kind == 'user' else 'Siz yuborgan rasm' }}" loading="lazy" decoding="async"></button>{% endfor %}
+          {% for p in m.posts %}<div class="post">
+            {% if p.image and p.label == 'Reels' and p.link %}<a class="photo" href="{{ p.link }}" target="_blank" rel="noopener noreferrer" aria-label="Reelsni Instagram'da ochish"><img src="/media/{{ p.image }}" alt="" loading="lazy" decoding="async"></a>{% elif p.image %}<button type="button" class="photo" data-zoom="/media/{{ p.image }}" aria-label="Rasmni kattalashtirish"><img src="/media/{{ p.image }}" alt="{{ p.label }} rasmi" loading="lazy" decoding="async"></button>{% endif %}
+            <div class="post-body"><div class="post-kind">{{ icon('play' if p.label == 'Reels' else 'image', 'sm') }}{{ p.label }}</div>{% if p.title %}<p>{{ p.title }}</p>{% endif %}
+            {% if p.link %}<a href="{{ p.link }}" target="_blank" rel="noopener noreferrer">{{ p.action }}{{ icon('external', 'sm') }}</a>{% endif %}</div></div>{% endfor %}
           {% if m.body %}<div class="msg" title="{{ m.at|vaqt }}">{{ m.body|urlize(42, target='_blank', rel='noopener noreferrer') }}</div>{% endif %}
         {% endfor %}
         {% if g.kind != 'user' %}<div class="by num">{{ 'AI' if g.kind == 'assistant' else 'Siz' }}, {{ g.at|vaqt('%H:%M') }}</div>{% endif %}

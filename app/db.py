@@ -86,7 +86,11 @@ CREATE TABLE IF NOT EXISTS media (            -- xabardagi rasmlar (fayllar data
     url TEXT,                                 -- Instagram bergan vaqtinchalik havola
     file TEXT,                                -- saqlangan fayl nomi (bo'sh = hali yuklanmagan)
     tries INTEGER DEFAULT 0,
-    created_at TEXT
+    created_at TEXT,
+    kind TEXT DEFAULT 'image',                -- image | post | reels
+    post_id TEXT,                             -- ulashilgan post/reels: Instagram ID, matni va havolasi
+    title TEXT,
+    link TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_media_message ON media(message_id);
 CREATE TABLE IF NOT EXISTS comments (
@@ -232,7 +236,10 @@ class DB:
                                     ("conversations", "reply_due", "TEXT"), ("conversations", "reply_tries", "INTEGER DEFAULT 0"),
                                     ("comments", "tries", "INTEGER DEFAULT 0"),
                                     # panelda hali ochilmagan yangi xabar bor
-                                    ("conversations", "unread", "INTEGER DEFAULT 0")):
+                                    ("conversations", "unread", "INTEGER DEFAULT 0"),
+                                    # mijoz ulashgan post/reels
+                                    ("media", "kind", "TEXT DEFAULT 'image'"), ("media", "post_id", "TEXT"),
+                                    ("media", "title", "TEXT"), ("media", "link", "TEXT")):
                 existing = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
                 if col not in existing:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
@@ -607,14 +614,15 @@ class DB:
         return int(cur.lastrowid)
 
     # --- xabardagi rasmlar ---
-    def add_media(self, message_id: int, url: str) -> int:
-        return int(self._exec("INSERT INTO media(message_id, url, created_at) VALUES (?,?,?)", (message_id, url, iso())).lastrowid)
+    def add_media(self, message_id: int, url: str, kind: str = "image", post_id: str | None = None, title: str | None = None) -> int:
+        return int(self._exec("INSERT INTO media(message_id, url, kind, post_id, title, created_at) VALUES (?,?,?,?,?,?)",
+                              (message_id, url, kind, post_id, title, iso())).lastrowid)
 
     def get_media(self, media_id: int) -> dict | None:
         return self._one("SELECT * FROM media WHERE id=?", (media_id,))
 
-    def update_media(self, media_id: int, file: str | None = None, tries: int = 0) -> None:
-        self._exec("UPDATE media SET file=?, tries=? WHERE id=?", (file, tries, media_id))
+    def update_media(self, media_id: int, file: str | None = None, tries: int = 0, link: str | None = None) -> None:
+        self._exec("UPDATE media SET file=?, tries=?, link=COALESCE(?, link) WHERE id=?", (file, tries, link, media_id))
 
     def pending_media(self, limit: int = 20) -> list[dict]:
         """Yuklanmagan rasmlar; har urinishdan keyin kutish uzayadi (1, 4, 9… daqiqa), MEDIA_TRIES dan keyin to'xtaydi."""
@@ -622,11 +630,11 @@ class DB:
         ready = lambda r: parse_iso(r["created_at"]) + timedelta(minutes=r["tries"] ** 2) <= now()  # noqa: E731
         return [r for r in rows if ready(r)][:limit]
 
-    def media_by_message(self, conv_id: str, ready: bool = True) -> dict[int, list[dict]]:
-        """{xabar id: [rasmlar]}; ready — faqat saqlab bo'linganlari."""
+    def media_by_message(self, conv_id: str) -> dict[int, list[dict]]:
+        """{xabar id: [rasm va ulashilgan postlar]} (file bo'sh bo'lsa — rasmi hali yuklanmagan)."""
         out: dict[int, list[dict]] = {}
         for r in self._all("SELECT d.* FROM media d JOIN messages m ON m.id=d.message_id WHERE m.conv_id=? "
-                           + ("AND d.file IS NOT NULL " if ready else "") + "ORDER BY d.id", (conv_id,)):
+                           "ORDER BY d.id", (conv_id,)):
             out.setdefault(r["message_id"], []).append(r)
         return out
 

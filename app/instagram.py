@@ -228,6 +228,15 @@ class Instagram:
         self._media_cache[media_id] = data
         return data
 
+    async def post_info(self, media_id: str) -> dict | None:
+        """Ulashilgan postning havolasi va muqovasi. {} — post bizniki emas (Instagram bermaydi), None — aloqa uzildi."""
+        try:
+            return await self._get(media_id, params={"fields": "permalink,media_type,media_url,thumbnail_url"})
+        except IGError:
+            return {}
+        except httpx.HTTPError:
+            return None
+
     async def recent_media(self, limit: int = 25) -> list[dict]:
         data = await self._get(
             f"{self.user_id}/media",

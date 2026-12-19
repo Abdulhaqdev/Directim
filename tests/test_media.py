@@ -63,7 +63,7 @@ def test_shared_post_picture_shown_but_video_is_not(shop):
     a, db = shop["agent"], shop["db"]
     shop["ig"].files = {URL: JPG, URL + "2": b""}  # b"" — rasm emas (video)
     receive(a, photo(kind="ig_post"), photo(URL + "2", "ig_post"))
-    assert len(images(db)) == 1
+    assert [bool(p["image"]) for p in items(db)[0]["posts"]] == [True, False]
     db._exec("UPDATE media SET created_at=?", (iso(now() - timedelta(hours=5)),))
     assert db.pending_media() == []  # video qayta-qayta yuklanmaydi
 
@@ -139,10 +139,73 @@ def test_old_photos_are_matched_by_customer_and_time():
             return [{"from": "ali", "at": iso(t + timedelta(seconds=35)), "urls": ["https://x/2"]}, {"from": "10", "at": iso(t + timedelta(seconds=9)), "urls": ["https://x/bizniki"]},
                     {"from": "ali", "at": iso(t + timedelta(seconds=4)), "urls": ["https://x/1"]}]
     assert run(media.restore_old_images(db, db.get_account(acc), IG())) == 2
-    urls = [[db.get_media(m["id"])["url"] for m in db.media_by_message(c["id"], ready=False).get(h["id"], [])] for h in db.history(c["id"])]
+    urls = [[m["url"] for m in db.media_by_message(c["id"]).get(h["id"], [])] for h in db.history(c["id"])]
     assert urls == [[], ["https://x/1"], ["https://x/2"]]
     assert run(media.restore_old_images(db, db.get_account(acc), IG())) == 0
 
 
 def test_old_post_label_is_readable():
     assert view.message_parts("[Mijoz ig_post yubordi] narxi?") == (["Post yubordi"], "narxi?")
+
+
+# --- Ulashilgan post va reels ---
+CAPTION = "Saodat asri to'plami. 4 kitob, yetkazib berish bepul"
+
+
+def shared(kind="ig_post", pid="p1", url=URL, title=CAPTION):
+    return {"type": kind, "payload": {"ig_post_media_id" if kind != "ig_reel" else "reel_video_id": pid, "title": title, "url": url}}
+
+
+def items(db):
+    conv = db.list_convs()[0]["id"]
+    return [m for g in view.thread(db.history(conv), db.media_by_message(conv)) for m in g.get("items", [])]
+
+
+def test_shared_own_post_becomes_card_with_instagram_link(shop):
+    shop["ig"].files = {URL: JPG}
+    shop["ig"].info = {"p1": {"permalink": "https://www.instagram.com/p/abc/"}}
+    receive(shop["agent"], shared("share"), shared(), text="optomga bo'ladimi")  # o'tish davrida Meta ikkalasini ham yuboradi
+    m = items(shop["db"])[0]
+    assert len(m["posts"]) == 1 and m["images"] == [] and m["notes"] == [] and m["body"] == "optomga bo'ladimi"
+    card = m["posts"][0]
+    assert (card["label"], card["title"], card["link"]) == ("Post", CAPTION, "https://www.instagram.com/p/abc/") and card["image"]
+
+
+def test_shared_own_reel_uses_cover_and_is_found_by_caption(shop):
+    cover = "https://scontent.cdninstagram.com/cover.jpg"
+    shop["ig"].files = {URL: b"", cover: JPG}  # URL — videoning o'zi
+    shop["ig"].info = {"own": {"permalink": "https://www.instagram.com/reel/xyz/", "thumbnail_url": cover}}
+    profile = next(p for p in shop["agent"].profiles.values() if p.ig_id == BOOKS_IG)
+    profile.posts = [{"id": "own", "caption": CAPTION + "\n\n#kitob"}]
+    receive(shop["agent"], shared("ig_reel", "video-raqami"))
+    card = items(shop["db"])[0]["posts"][0]
+    assert card["label"] == "Reels" and card["link"] == "https://www.instagram.com/reel/xyz/" and card["image"]
+
+
+def test_someone_elses_reel_links_to_video(shop):
+    shop["ig"].files = {URL: b""}
+    receive(shop["agent"], shared("ig_reel"))
+    card = items(shop["db"])[0]["posts"][0]
+    assert card["image"] is None and card["link"] == URL and card["title"] == CAPTION
+    assert shop["db"].pending_media() == []
+
+
+def test_share_without_any_details_keeps_plain_note(shop):
+    receive(shop["agent"], {"type": "ig_reel", "payload": {}})
+    m = items(shop["db"])[0]
+    assert m["posts"] == [] and m["notes"] == ["Reels yubordi"]
+
+
+def test_unsafe_links_never_reach_the_panel(shop):
+    shop["ig"].info = {"p1": {"permalink": "javascript:alert(1)"}}
+    receive(shop["agent"], shared(url="https://evil.example/x"))
+    assert items(shop["db"])[0]["posts"][0]["link"] is None
+
+
+def test_panel_renders_post_card(two, tmp_path):  # noqa: F811
+    main, client, (pid, _) = two
+    c = main.db.list_convs(pid)[0]
+    mid = main.db.add_message(c["id"], "user", "[Mijoz post yubordi] narxi?")
+    main.db.update_media(main.db.add_media(mid, URL, "post", "p1", "<b>Sarlavha</b>"), link="https://www.instagram.com/p/abc/")
+    html = client.get(f"/dialog/{c['id']}").text
+    assert 'href="https://www.instagram.com/p/abc/"' in html and "&lt;b&gt;Sarlavha" in html and "Instagram&#39;da ochish" in html.replace("'", "&#39;")

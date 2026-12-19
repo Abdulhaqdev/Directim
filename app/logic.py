@@ -400,8 +400,21 @@ class Agent:
     def _keep_media(self, message_id: int, message: dict) -> None:
         if self.media_dir is None:
             return
-        for url in media.urls_of(message):
-            self.spawn(self._save_media(self.db.add_media(message_id, url)))
+        for att in media.attachments_of(message):
+            self.spawn(self._save_media(self.db.add_media(message_id, **att)))
+
+    async def _shared_post(self, profile: Profile, row: dict) -> dict | None:
+        """Mijoz ulashgan post bizniki bo'lsa — havolasi va muqovasi. {} — begona post, None — keyinroq urinish kerak."""
+        info = await profile.ig.post_info(row["post_id"]) if row["post_id"] else {}
+        if info is None or info.get("permalink") or not row["title"]:
+            return info
+        own = next((p for p in profile.posts if media.same_caption(p.get("caption"), row["title"])), None)
+        if not own:
+            try:
+                own = next((p for p in await profile.ig.recent_media(limit=100) if media.same_caption(p.get("caption"), row["title"])), None)
+            except Exception:  # noqa: BLE001 — havola topilmasa ham karta matni bilan ko'rinadi
+                own = None
+        return await profile.ig.post_info(own["id"]) if own else {}
 
     async def _save_media(self, media_id: int) -> bool:
         row = self.db.get_media(media_id)
@@ -410,13 +423,18 @@ class Agent:
             return False
         self._media_busy.add(media_id)
         try:
-            data = await profile.ig.fetch_media(row["url"])
+            info = await self._shared_post(profile, row) if row["kind"] != "image" else {}
+            if info is None:
+                self.db.update_media(media_id, tries=row["tries"] + 1)
+                return False
+            link = info["permalink"] if media.is_instagram_link(info.get("permalink")) else None
+            data = await profile.ig.fetch_media(info.get("thumbnail_url") or row["url"])
             ext = media.image_ext(data or b"")
             if not ext:  # b"" — rasm emas (video), qayta urinish foydasiz
-                self.db.update_media(media_id, tries=MEDIA_TRIES if data == b"" else row["tries"] + 1)
+                self.db.update_media(media_id, tries=MEDIA_TRIES if data == b"" else row["tries"] + 1, link=link)
                 return False
             name = await asyncio.to_thread(media.save, self.media_dir, data, ext)
-            self.db.update_media(media_id, file=name)
+            self.db.update_media(media_id, file=name, link=link)
             return True
         finally:
             self._media_busy.discard(media_id)
