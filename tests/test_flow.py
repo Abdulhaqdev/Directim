@@ -57,6 +57,11 @@ class FakeIG:
     async def download_image(self, url):
         return ("image/jpeg", "AAAA")
 
+    files: dict = {}
+
+    async def fetch_media(self, url):
+        return self.files.get(url)
+
 
 class FakeTG:
     default_chat_id = "-100main"

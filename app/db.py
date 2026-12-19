@@ -80,6 +80,15 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conv_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_mid ON messages(mid);
+CREATE TABLE IF NOT EXISTS media (            -- xabardagi rasmlar (fayllar data/media/ da)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER,
+    url TEXT,                                 -- Instagram bergan vaqtinchalik havola
+    file TEXT,                                -- saqlangan fayl nomi (bo'sh = hali yuklanmagan)
+    tries INTEGER DEFAULT 0,
+    created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_media_message ON media(message_id);
 CREATE TABLE IF NOT EXISTS comments (
     id TEXT PRIMARY KEY,
     account_id INTEGER,
@@ -192,6 +201,9 @@ def parse_iso(value: str | None) -> datetime | None:
 
 def conv_key(account_id: int, igsid: str) -> str:
     return f"{account_id}:{igsid}"
+
+
+MEDIA_TRIES = 12  # ~2 soat davomida urinib ko'riladi
 
 
 def split_categories(value: str | None) -> list[str]:
@@ -581,9 +593,9 @@ class DB:
 
     # --- xabarlar ---
     def add_message(self, conv_id: str, role: str, text: str, source: str = "dm", mid: str | None = None,
-                    created_at: str | None = None) -> None:
+                    created_at: str | None = None) -> int:
         """created_at berilsa (tarixdan import) — dialog vaqt belgilari o'zgarmaydi, eslatma ishga tushmaydi."""
-        self._exec(
+        cur = self._exec(
             "INSERT INTO messages(conv_id, role, text, source, mid, created_at) VALUES (?,?,?,?,?,?)",
             (conv_id, role, text, source, mid, created_at or iso()),
         )
@@ -592,6 +604,41 @@ class DB:
             self._exec(f"UPDATE conversations SET {stamp}=?, updated_at=? WHERE id=?", (iso(), iso(), conv_id))
             if role != "assistant":  # operator yozgan bo'lsa — suhbatni ko'rgan
                 self._exec("UPDATE conversations SET unread=? WHERE id=?", (1 if role == "user" else 0, conv_id))
+        return int(cur.lastrowid)
+
+    # --- xabardagi rasmlar ---
+    def add_media(self, message_id: int, url: str) -> int:
+        return int(self._exec("INSERT INTO media(message_id, url, created_at) VALUES (?,?,?)", (message_id, url, iso())).lastrowid)
+
+    def get_media(self, media_id: int) -> dict | None:
+        return self._one("SELECT * FROM media WHERE id=?", (media_id,))
+
+    def update_media(self, media_id: int, file: str | None = None, tries: int = 0) -> None:
+        self._exec("UPDATE media SET file=?, tries=? WHERE id=?", (file, tries, media_id))
+
+    def pending_media(self, limit: int = 20) -> list[dict]:
+        """Yuklanmagan rasmlar; har urinishdan keyin kutish uzayadi (1, 4, 9… daqiqa), MEDIA_TRIES dan keyin to'xtaydi."""
+        rows = self._all("SELECT * FROM media WHERE file IS NULL AND tries<? ORDER BY id", (MEDIA_TRIES,))
+        ready = lambda r: parse_iso(r["created_at"]) + timedelta(minutes=r["tries"] ** 2) <= now()  # noqa: E731
+        return [r for r in rows if ready(r)][:limit]
+
+    def media_by_message(self, conv_id: str, ready: bool = True) -> dict[int, list[dict]]:
+        """{xabar id: [rasmlar]}; ready — faqat saqlab bo'linganlari."""
+        out: dict[int, list[dict]] = {}
+        for r in self._all("SELECT d.* FROM media d JOIN messages m ON m.id=d.message_id WHERE m.conv_id=? "
+                           + ("AND d.file IS NOT NULL " if ready else "") + "ORDER BY d.id", (conv_id,)):
+            out.setdefault(r["message_id"], []).append(r)
+        return out
+
+    def media_account(self, media_id: int) -> int | None:
+        row = self._one("SELECT c.account_id AS a FROM media d JOIN messages m ON m.id=d.message_id "
+                        "JOIN conversations c ON c.id=m.conv_id WHERE d.id=?", (media_id,))
+        return row["a"] if row else None
+
+    def messages_without_media(self, account_id: int, note: str) -> list[dict]:
+        return self._all("SELECT m.id, m.created_at, c.igsid FROM messages m JOIN conversations c ON c.id=m.conv_id "
+                         "WHERE c.account_id=? AND m.role='user' AND instr(m.text, ?)>0 "
+                         "AND NOT EXISTS (SELECT 1 FROM media d WHERE d.message_id=m.id) ORDER BY m.created_at", (account_id, note))
 
     def history(self, conv_id: str, limit: int = 40) -> list[dict]:
         # Vaqt bo'yicha: tarixdan import qilingan eski xabarlarning id'si yangi xabarlarnikidan katta bo'ladi

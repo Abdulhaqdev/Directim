@@ -179,6 +179,14 @@
     else if (box && !e.target.closest(".about")) info(false);
   });
 
+  // 8b) Rasmni kattalashtirish: rasmga bosilsa ochiladi, istalgan joyga bosilsa yoki Esc bilan yopiladi
+  document.addEventListener("click", function (e) {
+    var box = document.getElementById("rasm"), btn = e.target.closest("[data-zoom]");
+    if (!box) return;
+    if (btn) { box.querySelector("img").src = btn.dataset.zoom; box.showModal(); }
+    else if (box.open && e.target.tagName !== "IMG") box.close();
+  });
+
   // 9) Saqlanmagan o'zgarishlar yo'qolib ketmasin
   var dirty = null;
   document.querySelectorAll("form[data-guard]").forEach(function (f) {

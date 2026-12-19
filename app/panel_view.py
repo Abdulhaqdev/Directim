@@ -74,7 +74,7 @@ def message_parts(text: str | None) -> tuple[list[str], str]:
     """Xabar boshidagi [izohlar] va matnning o'zi."""
     notes, rest = [], text or ""
     while m := _NOTE.match(rest):
-        note = m.group(1).removeprefix("Mijoz ")
+        note = m.group(1).removeprefix("Mijoz ").replace("ig_post", "post").replace("ephemeral", "bir marta ko'riladigan rasm")
         notes.append(note[:1].upper() + note[1:])
         rest = rest[m.end():]
     return notes, rest.strip()
@@ -86,7 +86,7 @@ def preview(text: str | None) -> str:
     return body or ", ".join(dict.fromkeys(notes))
 
 
-def thread(messages: list[dict]) -> list[dict]:
+def thread(messages: list[dict], media: dict[int, list[dict]] | None = None) -> list[dict]:
     """Xabarlar ketma-ketligi: vaqt ajratgichlari va bir tomonning ketma-ket xabarlaridan iborat guruhlar."""
     out: list[dict] = []
     prev = None
@@ -98,6 +98,9 @@ def thread(messages: list[dict]) -> list[dict]:
         notes, body = message_parts(m["text"])
         if out[-1]["kind"] != m["role"]:
             out.append({"kind": m["role"], "items": []})
-        out[-1]["items"].append({"notes": notes, "body": body, "source": m["source"], "at": m["created_at"]})
+        images = [x["id"] for x in (media or {}).get(m.get("id"), [])]
+        if images:  # rasmning o'zi ko'rinib turibdi
+            notes = [n for n in notes if n not in ("Rasm yubordi", "Media")]
+        out[-1]["items"].append({"notes": notes, "body": body, "images": images, "source": m["source"], "at": m["created_at"]})
         out[-1]["at"] = m["created_at"]
     return out

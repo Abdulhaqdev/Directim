@@ -12,15 +12,16 @@ import secrets
 import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from urllib.parse import quote, urlparse
 
 import yaml
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import catalog, panel_view as view, scraper
+from . import catalog, media, panel_view as view, scraper
 from .ai import AI
 from .control import ControlAgent
 from .db import DB, conv_key, iso
@@ -96,6 +97,7 @@ def bootstrap() -> None:
 
 bootstrap()
 agent = Agent(db, tg, ai, make_ig, env.reply_debounce_seconds)
+agent.media_dir = Path(env.db_path).resolve().parent / "media"
 control = ControlAgent(db, agent, tg, telegram_chat=lambda: env.telegram_chat_id)
 
 
@@ -155,6 +157,7 @@ JOBS = [
     Job("saytlar", max(env.site_sync_hours, 1) * HOUR, _sync_sites, delay=30 * MINUTE),
     Job("javobsiz dialoglar", MINUTE, agent.retry_replies, delay=10),
     Job("javobsiz kommentlar", MINUTE, agent.retry_comments, delay=10),
+    Job("yuklanmagan rasmlar", MINUTE, agent.retry_media, delay=15),
     Job("eslatmalar", MINUTE, agent.run_followups),
     Job("yuborilmagan lidlar", MINUTE, agent.retry_unsent_leads),
     Job("yuborilmagan xabarlar", MINUTE, agent.flush_outbox),
@@ -1116,8 +1119,19 @@ async def dialog(conv_id: str, request: Request, _: str = Depends(admin), q: str
     db.mark_seen(conv_id)
     account = db.get_account(conv["account_id"])
     return render(request, "inbox.html", cur=account, conv=conv, q=q, filtr=filtr, xato=xato,
-                  convs=db.list_convs(conv["account_id"], q=q, filtr=filtr), items=view.thread(db.history(conv_id, 200)),
+                  convs=db.list_convs(conv["account_id"], q=q, filtr=filtr), items=view.thread(db.history(conv_id, 200), db.media_by_message(conv_id)),
                   active=agent.ai_active(conv), can_write=agent.dm_window_open(conv_id))
+
+
+@app.get("/media/{media_id}")
+async def media_file(media_id: int, _: str = Depends(admin)):
+    """Suhbatdagi rasm: faqat panelga kirgan odamga."""
+    row = db.get_media(media_id)
+    path = agent.media_dir / row["file"] if row and row["file"] else None
+    if not path or not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, media_type=media.TYPES[path.suffix[1:]], headers={
+        "Cache-Control": "private, max-age=604800", "X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/dialog/{conv_id}/ai")

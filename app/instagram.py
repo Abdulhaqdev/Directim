@@ -8,6 +8,8 @@ import logging
 
 import httpx
 
+from .media import MAX_BYTES, is_meta_url
+
 log = logging.getLogger("instagram")
 
 DM_TEXT_LIMIT = 1000  # Instagram bitta xabar uchun chegara — UTF-8 baytlarda (kirill harfi 2 bayt)
@@ -317,6 +319,36 @@ class Instagram:
         except IGError as e:
             # Unified login'da obuna Meta ilovasi panelidagi Webhooks bo'limida qilinadi
             return {"success": False, "eslatma": str(e)[:200]}
+
+    async def conversation_images(self, conversation_id: str) -> list[dict]:
+        """Suhbatdagi rasmlar: [{"from", "at", "urls"}] (eski rasmlarni tiklash uchun)."""
+        data = await self._get(conversation_id, params={"fields": "messages.limit(50){id,created_time,from,attachments}"})
+        out = []
+        for m in (data.get("messages") or {}).get("data", []):
+            urls = [(a.get("image_data") or {}).get("url") for a in (m.get("attachments") or {}).get("data", [])]
+            if any(urls):
+                out.append({"from": str((m.get("from") or {}).get("id")), "at": (m.get("created_time") or "").replace("+0000", "+00:00"),
+                            "urls": [u for u in urls if u]})
+        return out
+
+    async def fetch_media(self, url: str) -> bytes | None:
+        """Faylni yuklaydi. None — hozir bo'lmadi (keyin urinsa bo'ladi), b"" — rasm emas yoki juda katta."""
+        if not is_meta_url(url):
+            log.warning("Rasm manzili Instagram'niki emas, yuklanmadi")
+            return None
+        body = bytearray()
+        try:
+            async with self.http.stream("GET", url, follow_redirects=True) as r:
+                r.raise_for_status()
+                if r.headers.get("content-type", "").startswith(("video/", "audio/")):
+                    return b""
+                async for chunk in r.aiter_bytes():
+                    body += chunk
+                    if len(body) > MAX_BYTES:
+                        return b""
+        except httpx.HTTPError:
+            return None
+        return bytes(body) or None
 
     async def download_image(self, url: str) -> tuple[str, str] | None:
         """Rasmni yuklab (media_type, base64) qaytaradi — Claude'ga ko'rsatish uchun."""

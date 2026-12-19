@@ -9,11 +9,12 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Callable
 
-from . import telegram as tgfmt
+from . import media, telegram as tgfmt
 from .ai import AI, CommentResult, DMResult, build_knowledge, comment_rules, dm_rules, followup_rules
-from .db import DB, conv_key, iso, now, parse_iso, split_categories
+from .db import DB, MEDIA_TRIES, conv_key, iso, now, parse_iso, split_categories
 from .instagram import IGError, split_text
 from .settings import Config
 
@@ -132,6 +133,8 @@ class Agent:
         self._pending: dict[str, asyncio.Task] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._pending_images: dict[str, list[str]] = {}
+        self.media_dir: Path | None = None  # rasmlar papkasi (main.py beradi); bo'sh bo'lsa rasm saqlanmaydi
+        self._media_busy: set[int] = set()
         self._inflight_comments: set[str] = set()
         self._alerts: dict[str, object] = {}
         self._running: set[str] = set()       # javob hozir yozilayotgan dialoglar
@@ -349,7 +352,8 @@ class Agent:
                 return
             # Operator Instagram ilovasidan qo'lda yozdi — AI shu dialogda vaqtincha to'xtaydi
             conv = self.db.ensure_conv(profile.id, recipient)
-            self.db.add_message(conv["id"], "operator", message.get("text") or "[media]", "dm", mid)
+            msg_id = self.db.add_message(conv["id"], "operator", message.get("text") or "[media]", "dm", mid)
+            self._keep_media(msg_id, message)
             hours = self._pause(profile, conv["id"])
             self.db.log("operator", f"{conv.get('username') or recipient}: qo'lda yozildi, AI {hours:g} soat jim", profile.id)
             return
@@ -376,7 +380,8 @@ class Agent:
             conv = self.db.get_conv(conv["id"])
 
         text, source = self._describe_message(message)
-        self.db.add_message(conv["id"], "user", text, source, mid)
+        msg_id = self.db.add_message(conv["id"], "user", text, source, mid)
+        self._keep_media(msg_id, message)
         images = [(a.get("payload") or {}).get("url") for a in message.get("attachments", []) or [] if a.get("type") == "image"]
         if images:
             self._pending_images.setdefault(conv["id"], []).extend(u for u in images if u)
@@ -391,6 +396,35 @@ class Agent:
         if self.ai_active(conv):
             self._schedule_reply(conv["id"])
 
+    # --- Rasmlar (panelda ko'rsatish uchun) ---
+    def _keep_media(self, message_id: int, message: dict) -> None:
+        if self.media_dir is None:
+            return
+        for url in media.urls_of(message):
+            self.spawn(self._save_media(self.db.add_media(message_id, url)))
+
+    async def _save_media(self, media_id: int) -> bool:
+        row = self.db.get_media(media_id)
+        profile = self.profiles.get(self.db.media_account(media_id))
+        if not row or row["file"] or not profile or self.media_dir is None or media_id in self._media_busy:
+            return False
+        self._media_busy.add(media_id)
+        try:
+            data = await profile.ig.fetch_media(row["url"])
+            ext = media.image_ext(data or b"")
+            if not ext:  # b"" — rasm emas (video), qayta urinish foydasiz
+                self.db.update_media(media_id, tries=MEDIA_TRIES if data == b"" else row["tries"] + 1)
+                return False
+            name = await asyncio.to_thread(media.save, self.media_dir, data, ext)
+            self.db.update_media(media_id, file=name)
+            return True
+        finally:
+            self._media_busy.discard(media_id)
+
+    async def retry_media(self) -> int:
+        """Yuklanmay qolgan rasmlar (Instagram javob bermagan yoki server o'chib qolgan)."""
+        return sum([await self._save_media(r["id"]) for r in self.db.pending_media()])
+
     @staticmethod
     def _describe_message(message: dict) -> tuple[str, str]:
         text = (message.get("text") or "").strip()
@@ -399,7 +433,7 @@ class Agent:
             source = "story"
             notes.append("[Mijoz story'ga javob yozdi]")
         labels = {"image": "rasm", "audio": "ovozli xabar", "video": "video", "share": "post", "ig_reel": "reels",
-                  "story_mention": "story belgisi"}
+                  "story_mention": "story belgisi", "ig_post": "post", "ephemeral": "bir marta ko'riladigan rasm"}
         for att in message.get("attachments", []) or []:
             if att.get("type") in SYSTEM_CARD_TYPES:
                 card = _card_text(att)
