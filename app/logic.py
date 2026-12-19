@@ -20,6 +20,7 @@ from .settings import Config
 
 # AI'ga yuboriladigan oxirgi xabarlar soni (har so'rovda qayta yuboriladi)
 HISTORY_MESSAGES = 20
+SHARED_CAPTION_CHARS = 900  # narx ko'pincha post matnining oxirida turadi
 log = logging.getLogger("logic")
 
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?\s*998[\s\-()]*)?(\d{2})[\s\-()]*(\d{3})[\s\-]*(\d{2})[\s\-]*(\d{2})(?!\d)")
@@ -414,7 +415,8 @@ class Agent:
                 own = next((p for p in await profile.ig.recent_media(limit=100) if media.same_caption(p.get("caption"), row["title"])), None)
             except Exception:  # noqa: BLE001 — havola topilmasa ham karta matni bilan ko'rinadi
                 own = None
-        return await profile.ig.post_info(own["id"]) if own else {}
+        info = await profile.ig.post_info(own["id"]) if own else {}
+        return {**info, "own_id": own["id"]} if info else info
 
     async def _save_media(self, media_id: int) -> bool:
         row = self.db.get_media(media_id)
@@ -428,13 +430,15 @@ class Agent:
                 self.db.update_media(media_id, tries=row["tries"] + 1)
                 return False
             link = info["permalink"] if media.is_instagram_link(info.get("permalink")) else None
+            if link:  # AI javobi rasm yuklanishini kutmasin: post bizniki ekani darhol yoziladi
+                self.db.update_media(media_id, tries=row["tries"], link=link, post_id=info.get("own_id"))
             data = await profile.ig.fetch_media(info.get("thumbnail_url") or row["url"])
             ext = media.image_ext(data or b"")
             if not ext:  # b"" — rasm emas (video), qayta urinish foydasiz
-                self.db.update_media(media_id, tries=MEDIA_TRIES if data == b"" else row["tries"] + 1, link=link)
+                self.db.update_media(media_id, tries=MEDIA_TRIES if data == b"" else row["tries"] + 1)
                 return False
             name = await asyncio.to_thread(media.save, self.media_dir, data, ext)
-            self.db.update_media(media_id, file=name, link=link)
+            self.db.update_media(media_id, file=name)
             return True
         finally:
             self._media_busy.discard(media_id)
@@ -562,9 +566,11 @@ class Agent:
     def _build_messages(self, conv: dict, images: list[tuple[str, str]], extra_note: str | None,
                         tail_user: str | None = None) -> list[dict]:
         msgs: list[dict] = []
+        shared = self.db.media_by_message(conv["id"])
         for r in self.db.history(conv["id"], limit=HISTORY_MESSAGES):
             role = "user" if r["role"] == "user" else "assistant"
             text = f"[Operator yozdi] {r['text']}" if r["role"] == "operator" else r["text"]
+            text = "\n".join([text] + [self._post_note(conv, m) for m in shared.get(r["id"], []) if m["kind"] != "image"])
             if msgs and msgs[-1]["role"] == role:
                 msgs[-1]["content"][0]["text"] += "\n" + text
             else:
@@ -582,6 +588,17 @@ class Agent:
         state = self._state_note(conv) + (f"\n{extra_note}" if extra_note else "")
         msgs.append({"role": "system", "content": state})  # o'zgaruvchan holat — kesh prefiksini buzmaydi
         return msgs
+
+    def _post_note(self, conv: dict, m: dict) -> str:
+        """Ulashilgan post haqida AI uchun izoh: kimniki, qaysi mahsulot, matni."""
+        name = "reels" if m["kind"] == "reels" else "post"
+        caption = " ".join((m["title"] or "").split())[:SHARED_CAPTION_CHARS] or "(yo'q)"
+        if not m["link"]:
+            return f"[Ulashilgan {name}: bizniki ekani tasdiqlanmagan. Matni: «{caption}»]"
+        profile = self.profiles.get(conv["account_id"])
+        linked = [p for p in self.products_for(profile) if m["post_id"] in p["post_ids"]] if profile else []
+        about = f" Bog'langan mahsulot: {', '.join(f'#{p['id']} «{p['name']}»' for p in linked)}." if linked else ""
+        return f"[Ulashilgan {name}: bizning {name}.{about} Matni: «{caption}»]"
 
     @staticmethod
     def _state_note(conv: dict) -> str:

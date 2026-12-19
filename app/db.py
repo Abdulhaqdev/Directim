@@ -621,8 +621,10 @@ class DB:
     def get_media(self, media_id: int) -> dict | None:
         return self._one("SELECT * FROM media WHERE id=?", (media_id,))
 
-    def update_media(self, media_id: int, file: str | None = None, tries: int = 0, link: str | None = None) -> None:
-        self._exec("UPDATE media SET file=?, tries=?, link=COALESCE(?, link) WHERE id=?", (file, tries, link, media_id))
+    def update_media(self, media_id: int, file: str | None = None, tries: int = 0, link: str | None = None,
+                     post_id: str | None = None) -> None:
+        self._exec("UPDATE media SET file=?, tries=?, link=COALESCE(?, link), post_id=COALESCE(?, post_id) WHERE id=?",
+                   (file, tries, link, post_id, media_id))
 
     def pending_media(self, limit: int = 20) -> list[dict]:
         """Yuklanmagan rasmlar; har urinishdan keyin kutish uzayadi (1, 4, 9… daqiqa), MEDIA_TRIES dan keyin to'xtaydi."""
