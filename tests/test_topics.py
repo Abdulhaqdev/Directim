@@ -98,7 +98,45 @@ def test_agent_routes_each_kind(setup):  # noqa: F811
     run(a.ask_owner(profile, "Manzil qayerda?", None, conv))
     run(a._handoff(profile, conv, "so'radi", "operator kerak"))
     run(a.alert(profile, "token", "ishlamayapti"))
-    assert tg.topics_used == ["lid", "savol", "operator", "tizim"]
+    own = f"p{setup['books']}"
+    assert tg.topics_used == [own, own, own, "tizim"]  # umumiy guruh: profilning hamma ishi o'z topigida
+
+
+def test_own_group_gets_default_topics(setup):  # noqa: F811
+    a, db, tg = setup["agent"], setup["db"], setup["tg"]
+    books, kids = setup["books"], setup["kids"]
+    db.update_account(kids, tg_chat_id="")
+    db.kv_set("tg_bind:bind_abc", str(books))
+    db.update_account(books, tg_topic=f"p{kids}")
+    run(a.handle_telegram_update({"message": {"message_id": 1, "text": "/start bind_abc", "from": {"id": 5},
+                                              "chat": {"id": -100777, "title": "Kitob", "type": "supergroup"}}}, set()))
+    assert tg.setups == ["-100777"] and db.get_account(books)["tg_topic"] == ""
+    assert list(a.topic_plan("-100777")) == list(TOPICS)
+    assert list(a.topic_plan("-100main")) == [f"p{kids}", "tizim"]
+    assert a.topic(db.get_account(books), "lid") == "lid"
+
+
+def test_profile_can_be_attached_to_another_topic_or_to_types(setup):  # noqa: F811
+    a, db = setup["agent"], setup["db"]
+    books, kids = setup["books"], setup["kids"]
+    db.update_account(kids, tg_chat_id="", tg_topic=f"p{books}")
+    assert a.topic(db.get_account(kids), "savol") == f"p{books}" and a.topic(db.get_account(kids), "tizim") == "tizim"
+    assert list(a.topic_plan("-100main")) == [f"p{books}", "tizim"]
+    db.update_account(kids, tg_topic="tur")
+    assert a.topic(db.get_account(kids), "izoh") == "izoh"
+    assert list(a.topic_plan("-100main")) == [f"p{books}", *TOPICS]
+    db.update_account(kids, tg_topic="p999")  # o'chirilgan profil
+    assert a.topic(db.get_account(kids), "lid") == f"p{kids}"
+
+
+def test_new_profile_topic_opens_right_after_others():
+    g, t = Group(), None
+    t = bot(g)
+    t.plan = lambda chat: {"p1": ("Kitoblar", 0x8EEE98)}
+    run(t.send("1", topic="p1"))
+    t.plan = lambda chat: {"p1": ("Kitoblar", 0x8EEE98), "p2": ("Bolalar", 0x8EEE98)}
+    run(t.send("2", topic="p2"))
+    assert g.sent == [("Kitoblar", "1"), ("Bolalar", "2")]
 
 
 def test_unsent_lead_and_handoff_keep_their_topic_on_retry(setup):  # noqa: F811
@@ -107,7 +145,7 @@ def test_unsent_lead_and_handoff_keep_their_topic_on_retry(setup):  # noqa: F811
     db.add_outbox(setup["books"], "operator kerak", None)
     run(a.retry_unsent_leads())
     run(a.flush_outbox())
-    assert tg.topics_used == ["lid", "operator"]
+    assert tg.topics_used == [f"p{setup['books']}"] * 2
 
 
 def test_command_is_answered_in_the_topic_it_was_asked(setup):  # noqa: F811
@@ -139,21 +177,41 @@ def test_group_id_follows_upgrade_to_supergroup(setup):  # noqa: F811
     assert t.resolve() == "-100999" and seen == [("-100main", "-100999")]
 
 
+def live(main, monkeypatch, group):
+    for obj, key, value in ((main.env, "telegram_bot_token", "TOKEN"), (main.env, "telegram_chat_id", "-100main"), (main.tg, "bot_token", "TOKEN"),
+                            (main.tg, "default_chat_id", "-100main"), (main.tg, "http", httpx.AsyncClient(transport=httpx.MockTransport(group)))):
+        monkeypatch.setattr(obj, key, value)
+
+
 def test_panel_creates_topics_and_explains_problem(two, monkeypatch):  # noqa: F811
     main, client, _ = two
     g = Group(forum=False)
-    monkeypatch.setattr(main.env, "telegram_bot_token", "TOKEN")
-    monkeypatch.setattr(main.env, "telegram_chat_id", "-100main")
-    monkeypatch.setattr(main.tg, "bot_token", "TOKEN")
-    monkeypatch.setattr(main.tg, "default_chat_id", "-100main")
-    monkeypatch.setattr(main.tg, "http", httpx.AsyncClient(transport=httpx.MockTransport(g)))
+    live(main, monkeypatch, g)
     assert "yoqilmagan" in client.post("/telegram/topiclar").text
-    assert "yoqilmagan" in client.get("/ulanishlar").text  # sabab 3-qadamning o'zida ham turadi
+    assert "yoqilmagan" in client.get("/ulanishlar").text  # sabab qadamning o'zida ham turadi
     g.forum = True
-    page = client.post("/telegram/topiclar").text
-    assert "Topiclar tayyor" in page and all(name in page for name, *_ in TOPICS.values())
+    assert "Topiclar tayyor" in client.post("/telegram/topiclar").text
+    assert len(g.threads) == len(main.db.list_accounts()) + 1  # har profilga bitta + Tizim
     main.db.kv_set("tg_bot_username", "SotuvBot")
     assert "admin=manage_topics" in client.get("/telegram/ulash", follow_redirects=False).headers["location"]
+
+
+def test_panel_attaches_profiles(two, monkeypatch):  # noqa: F811
+    main, client, _ = two
+    g = Group()
+    live(main, monkeypatch, g)
+    first, second = [a["id"] for a in main.db.list_accounts()][:2]
+    stored = lambda i: main.db.get_account(i)["tg_topic"] or ""
+    client.post("/telegram/biriktir", data={f"topic_{first}": f"p{first}", f"topic_{second}": f"p{first}"})
+    assert stored(first) == "" and stored(second) == f"p{first}"  # o'z topigi — standart holat, saqlash shart emas
+    client.post("/telegram/biriktir", data={f"topic_{second}": "tur"})
+    assert stored(second) == "tur" and TOPICS["lid"][0] in g.threads.values()
+    client.post("/telegram/biriktir", data={f"topic_{second}": "bema'ni"})
+    assert stored(second) == "tur"
+    main.db.update_account(second, tg_chat_id="-100777")
+    client.post("/telegram/biriktir", data={"asosiyga": str(second)})
+    assert main.db.get_account(second)["tg_chat_id"] == "" and stored(second) == ""
+
 
 
 def test_button_finds_group_that_was_already_upgraded():

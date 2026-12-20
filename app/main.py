@@ -133,6 +133,7 @@ def _on_tg_migrate(old: str, new: str) -> None:
 
 
 tg.on_migrate = _on_tg_migrate
+tg.plan = agent.topic_plan
 agent.on_main_chat = lambda chat_id: setattr(env, "telegram_chat_id", chat_id)
 if env.telegram_chat_id and db.kv_get(f"tg_migrate:{env.telegram_chat_id}"):
     tg.migrations[env.telegram_chat_id] = db.kv_get(f"tg_migrate:{env.telegram_chat_id}")
@@ -488,7 +489,9 @@ def _remember_tg_chat(update: dict) -> None:
 @app.get("/ulanishlar")
 async def connections(request: Request, _: str = Depends(admin), xato: str = "", ok: str = ""):
     return render(request, "connections.html", xato=xato, ok=ok, env=env, mask=_mask, kredit=spend.summary(), bot_username=db.kv_get("tg_bot_username"),
-                  topics=tgfmt.TOPICS, topics_open=tg.topics() if env.telegram_chat_id else {},
+                  topics=tgfmt.TOPICS, topic_names={f"p{a['id']}": tgfmt.profile_topic(a) for a in db.list_accounts()},
+                  topics_ready=bool(env.telegram_chat_id) and all(k in tg.topics() for k in agent.topic_plan(env.telegram_chat_id)),
+                  tg_rows=_tg_rows(),
                   topics_problem=tg.topic_problems.get(tg.resolve()),
                   tg_chats=json.loads(db.kv_get("tg_chats", "{}") or "{}"),
                   webhook_url=f"{env.public_url}/webhook" if env.public_url else "",
@@ -553,6 +556,38 @@ async def telegram_topics(_: str = Depends(admin)):
     return back("/ulanishlar#telegram", ok="Topiclar tayyor. Endi har xabar o'z topigiga tushadi.")
 
 
+def _tg_rows() -> list[dict]:
+    """Har profil qaysi guruh va topicka biriktirilgani (Ulanishlar sahifasi)."""
+    accounts = db.list_accounts()
+    chat = {a["id"]: tg.resolve(a.get("tg_chat_id")) for a in accounts}
+    return [{"id": a["id"], "name": a["name"], "choice": agent.topic_choice(a), "own_group": chat[a["id"]] != tg.resolve(),
+             "options": [f"p{b['id']}" for b in accounts if chat[b["id"]] == chat[a["id"]]],
+             "ready": all(k in tg.topics(chat[a["id"]]) for k in agent.topic_plan(chat[a["id"]])),
+             "problem": tg.topic_problems.get(chat[a["id"]], "")} for a in accounts]
+
+
+@app.post("/telegram/biriktir")
+async def telegram_attach(request: Request, _: str = Depends(admin)):
+    """Profillarni topiclarga biriktiradi va yetishmayotgan topiclarni ochadi."""
+    form = await request.form()
+    for row in _tg_rows():
+        if str(form.get("asosiyga") or "") == str(row["id"]):
+            db.update_account(row["id"], tg_chat_id="", tg_topic="")
+            continue
+        choice = form.get(f"topic_{row['id']}")
+        if choice in ("tur", *row["options"]):
+            standard = agent.topic_choice({**db.get_account(row["id"]), "tg_topic": ""})
+            db.update_account(row["id"], tg_topic="" if choice == standard else choice)
+    agent.reload()
+    problems = []
+    for chat in dict.fromkeys(tg.resolve(a.get("tg_chat_id")) for a in db.list_accounts()):
+        if problem := await tg.setup_topics(chat):
+            problems.append(problem)
+    if problems:
+        return back("/ulanishlar#telegram", xato="Saqlandi, lekin topic ochilmadi. " + problems[0])
+    return back("/ulanishlar#telegram", ok="Profillar topiclarga biriktirildi.")
+
+
 @app.post("/telegram/namuna")
 async def telegram_samples(_: str = Depends(admin)):
     """Guruhga namuna xabarlar (tugmalari ishlaydi, lekin hech narsani o'zgartirmaydi)."""
@@ -570,13 +605,13 @@ async def telegram_samples(_: str = Depends(admin)):
     ok += bool(await tg.send(tgfmt.lead_message(acc, conv, {"phone": "+998 90 123 45 67", "interest": "Saodat asri", "region": "Samarqand",
                                                             "for_whom": "o'g'limga", "summary": "Saodat asri to'plamini so'radi, raqam qoldirdi",
                                                             "temperature": "issiq", "lead_reason": "aniq xarid-niyati · raqam berdi"}, "dm"),
-                             env.telegram_chat_id, buttons=demo("💰 Sotildi", "🚫 Bo'lmadi"), topic="lid"))
+                             env.telegram_chat_id, buttons=demo("💰 Sotildi", "🚫 Bo'lmadi"), topic=agent.topic(acc, "lid")))
     ok += bool(await tg.send(tgfmt.gap_message(acc, conv, "Kitobning muqovasi qattiqmi?", None, 0, 1, iso()), env.telegram_chat_id,
-                             buttons=demo("❌ Kerak emas", "⏰ Keyinroq"), topic="savol"))
+                             buttons=demo("❌ Kerak emas", "⏰ Keyinroq"), topic=agent.topic(acc, "savol")))
     ok += bool(await tg.send(tgfmt.handoff_message(acc, conv, "Mijoz shikoyat qildi", "Boshqa nashr kelibdi"), env.telegram_chat_id,
-                             buttons=demo("✅ Men gaplashdim", "🤖 AI davom etsin"), topic="operator"))
+                             buttons=demo("✅ Men gaplashdim", "🤖 AI davom etsin"), topic=agent.topic(acc, "operator")))
     ok += bool(await tg.send(tgfmt.moderation_message(acc, "namuna_mijoz", "haqoratli so'z", "HAQORAT", "yashirildi", None),
-                             env.telegram_chat_id, buttons=demo("↩️ Qayta ochish", "🗑 O'chirish"), topic="izoh"))
+                             env.telegram_chat_id, buttons=demo("↩️ Qayta ochish", "🗑 O'chirish"), topic=agent.topic(acc, "izoh")))
     if ok < 5:
         return back("/ulanishlar#telegram", xato=f"{5 - ok} ta xabar ketmadi — bot guruhda adminmi?")
     hint = "" if env.public_url else " Tugmalar ishlashi uchun platforma ochiq turishi kerak (kompyuterda — server yoqiq bo'lsin)."

@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     ig_user_id TEXT UNIQUE,           -- Instagram professional akkaunt ID (webhook entry.id)
     ig_username TEXT,
     ig_token TEXT,
+    tg_topic TEXT,                    -- guruhdagi topigi: '' = standart, 'tur' = xabar turi bo'yicha, 'p<id>' = shu profil topigi
     tg_chat_id TEXT,                  -- lidlar va savollar shu guruhga (bo'sh = umumiy guruh)
     categories TEXT DEFAULT '*',      -- qaysi katalog kategoriyalarini sotadi: "Kitoblar, Dekor" yoki "*"
     business_text TEXT DEFAULT '',
@@ -206,7 +207,7 @@ CREATE TABLE IF NOT EXISTS control_actions (    -- tasdiq kutayotgan / bajarilga
 
 PRODUCT_FIELDS = ("name", "category", "price", "price_note", "description", "variants", "in_stock",
                   "keywords", "template", "post_ids", "source", "old_price", "image_url", "source_url", "stream")
-ACCOUNT_FIELDS = ("name", "ig_user_id", "ig_username", "ig_token", "tg_chat_id", "categories",
+ACCOUNT_FIELDS = ("name", "ig_user_id", "ig_username", "ig_token", "tg_chat_id", "tg_topic", "categories",
                   "business_text", "settings_yaml", "active")
 
 
@@ -255,7 +256,7 @@ class DB:
                 self.conn.execute("ALTER TABLE leads ADD COLUMN tg_sent INTEGER DEFAULT 1")
             for table, col, typ in (("leads", "status", "TEXT DEFAULT 'yangi'"), ("leads", "closed_at", "TEXT"),
                                     ("leads", "closed_by", "TEXT"), ("leads", "tg_chat_id", "TEXT"),
-                                    ("leads", "tg_message_id", "INTEGER"), ("gaps", "remind_at", "TEXT"),
+                                    ("leads", "tg_message_id", "INTEGER"), ("gaps", "remind_at", "TEXT"), ("accounts", "tg_topic", "TEXT"),
                                     # mijoz javob kutmoqda (AI javob berishi bilan bo'shaydi) va muvaffaqiyatsiz urinishlar soni
                                     ("conversations", "reply_due", "TEXT"), ("conversations", "reply_tries", "INTEGER DEFAULT 0"),
                                     ("comments", "tries", "INTEGER DEFAULT 0"),

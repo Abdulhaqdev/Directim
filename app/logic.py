@@ -221,6 +221,29 @@ class Agent:
     def _chat(self, profile: Profile | None) -> str:
         return self.tg.resolve(profile.tg_chat if profile else None)
 
+    # --- Guruhdagi topiclar ---
+    def topic_choice(self, account: dict) -> str:
+        """Profil xabarlari qaysi topicka tushadi: "tur" (xabar turi bo'yicha) yoki "p<id>" (shu profilning topigi).
+        Tanlanmagan bo'lsa: umumiy guruhda profilning o'z topigi, alohida guruhda standart topiclar."""
+        chat = self.tg.resolve(account.get("tg_chat_id"))
+        choice = account.get("tg_topic") or ""
+        if choice == "tur" or any(choice == f"p{a['id']}" and self.tg.resolve(a.get("tg_chat_id")) == chat for a in self.db.list_accounts()):
+            return choice
+        return f"p{account['id']}" if account.get("id") and chat == self.tg.resolve() else "tur"
+
+    def topic(self, account: dict, kind: str) -> str:
+        """Xabar turi (TOPICS kaliti) → topic kaliti. Xato va hisobotlar doim «Tizim» da."""
+        choice = self.topic_choice(account)
+        return kind if choice == "tur" or kind == "tizim" else choice
+
+    def topic_plan(self, chat_id: str) -> dict[str, tuple]:
+        """Guruhda kerak bo'ladigan topiclar: avval profillarniki, keyin standartlari."""
+        accounts = self.db.list_accounts()
+        used = {self.topic(a, kind) for a in accounts for kind in tgfmt.TOPICS
+                if self.tg.resolve(a.get("tg_chat_id")) == self.tg.resolve(chat_id)} | {"tizim"}
+        own = {f"p{a['id']}": (tgfmt.profile_topic(a), tgfmt.TOPIC_COLORS[a["id"] % len(tgfmt.TOPIC_COLORS)]) for a in accounts}
+        return {k: v for k, v in {**own, **tgfmt.TOPICS}.items() if k in used}
+
     async def alert(self, profile: Profile | None, key: str, text: str) -> None:
         """Muammo haqida Telegram'ga xabar (bir xil muammo — soatiga ko'pi bilan bir marta)."""
         full_key = f"{profile.id if profile else 0}:{key}"
@@ -738,7 +761,7 @@ class Agent:
             updates["lead_sent"] = 1
         elif phone_changed or (conv.get("lead_sent") and newly_filled):
             lead["phone"] = phone
-            await self.tg.send(tgfmt.lead_message(profile.account, fresh, lead, source, update=True), profile.tg_chat, topic="lid")
+            await self.tg.send(tgfmt.lead_message(profile.account, fresh, lead, source, update=True), profile.tg_chat, topic=self.topic(profile.account, "lid"))
         self.db.update_conv(conv_id, **updates)
         if conv.get("lead_sent") and lead != (conv.get("lead_data") or {}):
             await self._refresh_lead(profile, fresh, lead)
@@ -766,16 +789,18 @@ class Agent:
         """«Operator kerak» xabari. Telegram ishlamasa navbatga yoziladi — mijoz e'tiborsiz qolmasin."""
         text = tgfmt.handoff_message(profile.account, conv, reason, last_text)
         buttons = tgfmt.handoff_buttons(conv["id"])
-        if not await self.tg.send(text, profile.tg_chat, buttons=buttons, topic="operator"):
+        if not await self.tg.send(text, profile.tg_chat, buttons=buttons, topic=self.topic(profile.account, "operator")):
             self.db.add_outbox(profile.id, text, buttons)
 
     async def flush_outbox(self) -> int:
         sent = 0
         for row in self.db.outbox(since=iso(now() - OUTBOX_TTL)):
-            chat = self._chat(self.profiles.get(row["account_id"]))
+            account = self.db.get_account(row["account_id"]) or {}
+            chat = self.tg.resolve(account.get("tg_chat_id"))
             if not self.tg.ready(chat):
                 continue
-            if not await self.tg.send(row["text"], chat, buttons=row["buttons"], topic="operator"):
+            if not await self.tg.send(row["text"], chat, buttons=row["buttons"],
+                                      topic=self.topic(account, "operator")):
                 break
             self.db.delete_outbox(row["id"])
             sent += 1
@@ -803,7 +828,7 @@ class Agent:
     async def _send_gap(self, profile: Profile, gap: dict, conv: dict | None, product: dict | None) -> None:
         msg_id = await self.tg.send(tgfmt.gap_message(profile.account, conv, gap["question"], product, gap["id"],
                                                       gap.get("hits") or 1, iso()), profile.tg_chat,
-                                    buttons=tgfmt.gap_buttons(gap["id"]), topic="savol")
+                                    buttons=tgfmt.gap_buttons(gap["id"]), topic=self.topic(profile.account, "savol"))
         if msg_id:
             # Guruh ID'si yuborilgandan KEYIN olinadi: shu yuborishda supergroup'ga ko'chgan bo'lishi mumkin
             self.db.set_gap_tg(gap["id"], self._chat(profile), msg_id)
@@ -812,7 +837,7 @@ class Agent:
         """Lidni bazaga yozadi va Telegram'ga «Sotildi / Bo'lmadi» tugmalari bilan yuboradi."""
         lead_id = self.db.add_lead(profile.id, conv["id"], lead.get("phone") or conv.get("phone"), lead, source, tg_sent=False)
         text, buttons = self._lead_card(self.db.get_lead(lead_id), profile.account, conv)
-        msg_id = await self.tg.send(text, profile.tg_chat, buttons=buttons, topic="lid")
+        msg_id = await self.tg.send(text, profile.tg_chat, buttons=buttons, topic=self.topic(profile.account, "lid"))
         if msg_id:
             self.db.mark_lead_sent(lead_id, self._chat(profile), msg_id)
         return msg_id
@@ -1010,7 +1035,7 @@ class Agent:
                     self.on_main_chat(chat_id)
                 where = "Asosiy guruh"
             else:
-                self.db.update_account(int(target), tg_chat_id=chat_id)
+                self.db.update_account(int(target), tg_chat_id=chat_id, tg_topic="")  # yangi guruhda standart topiclar ochiladi
                 self.reload()
                 acc = self.db.get_account(int(target)) or {}
                 where = f"«{acc.get('name')}» profili"
@@ -1204,7 +1229,7 @@ class Agent:
             if profile.cfg.get("moderatsiya.telegramga_yuborish", True):
                 await self.tg.send(tgfmt.moderation_message(profile.account, username, text, category, actions[-1],
                                                             media.get("permalink")), profile.tg_chat,
-                                   buttons=tgfmt.moderation_buttons(profile.id, comment_id, actions[-1]), topic="izoh")
+                                   buttons=tgfmt.moderation_buttons(profile.id, comment_id, actions[-1]), topic=self.topic(profile.account, "izoh"))
         else:
             want_dm = category in ("SAVOL", "XARID", "SHIKOYAT") and profile.cfg.get("komment.directga_yozish", True)
             dm_ok = False
@@ -1452,7 +1477,7 @@ class Agent:
                 continue
             conv = self.db.get_conv(lead["conv_id"]) or {"id": lead["conv_id"], "phone": lead["phone"]}
             text, buttons = self._lead_card(lead, account, conv)
-            msg_id = await self.tg.send(text, chat, buttons=buttons, topic="lid")
+            msg_id = await self.tg.send(text, chat, buttons=buttons, topic=self.topic(account, "lid"))
             if not msg_id:
                 down.add(chat)  # bu guruh hozir qabul qilmayapti — qolganini keyingi safar
                 continue

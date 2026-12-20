@@ -36,7 +36,7 @@ def _markup(buttons: Buttons | None) -> dict | None:
     return {"inline_keyboard": rows}
 
 
-# Guruhdagi topiclar: nomi, belgisi rangi (Telegram faqat 6 ta rangga ruxsat beradi), nima kelishi
+# Standart topiclar (alohida guruh yoki «turi bo'yicha» tanlangan profil): nomi, belgisi rangi (Telegram faqat 6 ta rangga ruxsat beradi), nima kelishi
 TOPICS: dict[str, tuple[str, int, str]] = {
     "lid": ("🟢 Lidlar", 0x8EEE98, "Raqam qoldirgan mijozlar. «Sotildi» va «Bo'lmadi» tugmalari bilan."),
     "operator": ("🙋 Operator kerak", 0xFB6F5F, "Mijoz odam bilan gaplashmoqchi. «AI davom etsin» tugmasi bilan."),
@@ -44,6 +44,7 @@ TOPICS: dict[str, tuple[str, int, str]] = {
     "izoh": ("🛡 Salbiy izohlar", 0xCB86DB, "Haqorat va spam izohlar. «Qayta ochish» tugmasi bilan."),
     "tizim": ("⚠️ Tizim", 0x6FB9F0, "Xatolar va hisobotlar, masalan Instagram tokeni ishlamay qolsa."),
 }
+TOPIC_COLORS = (0x6FB9F0, 0x8EEE98, 0xFFD67E, 0xCB86DB, 0xFF93B2, 0xFB6F5F)
 TOPIC_RETRY = 600  # soniya: topiclarni ochib bo'lmasa, shuncha vaqtdan keyin yana urinamiz
 
 
@@ -55,6 +56,7 @@ class Telegram:
         self.migrations: dict[str, str] = {}   # guruh supergroup'ga aylanganda: eski ID → yangi ID
         self.on_migrate = None                 # main.py saqlab qo'yishi uchun
         self.store = None                      # DB: ochilgan topiclar shu yerda saqlanadi (main.py beradi)
+        self.plan = lambda chat: TOPICS        # guruhda qaysi topiclar kerak: kalit → (nomi, rangi). Agent profillarga qarab beradi
         self._topic_lock = asyncio.Lock()
         self._topic_tried: dict[str, float] = {}
         self.topic_problems: dict[str, str] = {}   # guruh → oxirgi urinishdagi muammo (panelda ko'rinadi)
@@ -93,16 +95,20 @@ class Telegram:
     async def setup_topics(self, chat_id: str | None = None) -> str:
         """Yetishmayotgan topiclarni ochadi. Muammo bo'lsa egasiga tushunarli matn qaytaradi, hammasi joyida bo'lsa — ""."""
         problem = await self._open_topics(self.resolve(chat_id))
-        self.topic_problems[self.resolve(chat_id)] = problem
+        chat = self.resolve(chat_id)
+        self.topic_problems[chat] = problem
+        if problem:
+            self._topic_tried[chat] = time.monotonic()
+        else:
+            self._topic_tried.pop(chat, None)
         return problem
 
     async def _open_topics(self, chat: str) -> str:
         if not self.store or not self.ready(chat):
             return "Avval bot va guruhni ulang."
         async with self._topic_lock:  # ikkita xabar birdan kelsa, topic ikki marta ochilmasin
-            self._topic_tried[chat] = time.monotonic()
             have = self.topics(chat)
-            if all(k in have for k in TOPICS):
+            if all(k in have for k in self.plan(chat)):
                 return ""
             info = await self._call("getChat", {"chat_id": chat})
             if (info.get("result") or {}).get("type") == "group":
@@ -117,10 +123,10 @@ class Telegram:
                 return f"Telegram guruhni ko'rsatmadi: {info.get('description')}"
             if not info["result"].get("is_forum"):
                 return "Guruhda topiclar yoqilmagan. Telegram'da guruh sozlamalaridan «Topics» (Mavzular) ni yoqing."
-            for key, (name, color, _) in TOPICS.items():
+            for key, (name, color, *_) in self.plan(chat).items():
                 if key in have:
                     continue
-                res = await self._call("createForumTopic", {"chat_id": chat, "name": name, "icon_color": color})
+                res = await self._call("createForumTopic", {"chat_id": chat, "name": name[:128], "icon_color": color})
                 if not res.get("ok"):
                     return ("Topic ochib bo'lmadi. Botni guruhda admin qiling va «Manage topics» (Mavzularni boshqarish) huquqini bering. "
                             f"Telegram: {res.get('description')}")
@@ -152,7 +158,7 @@ class Telegram:
     async def send(self, text: str, chat_id: str | None = None, reply_to: int | None = None,
                    buttons: Buttons | None = None, topic: str | None = None, thread: int | None = None) -> int | None:
         """Xabar yuboradi, Telegram message_id qaytaradi (xato bo'lsa None).
-        topic — TOPICS kaliti. Topic bo'lmasa, o'chirilgan yoki yopilgan bo'lsa, xabar umumiy oqimga ketadi: lid yo'qolmasin."""
+        topic — self.plan() dagi kalit. Topic bo'lmasa, o'chirilgan yoki yopilgan bo'lsa, xabar umumiy oqimga ketadi: lid yo'qolmasin."""
         chat = self.resolve(chat_id)
         if not self.ready(chat_id):
             if not self._warned:  # matn yozilmaydi: ichida mijozning telefon raqami bo'lishi mumkin
@@ -225,6 +231,12 @@ class Telegram:
 
 
 # ===================== Xabar matnlari =====================
+def profile_topic(account: dict) -> str:
+    """Profil topigining nomi: «📸 Kitoblar · ilmbooks.uz»."""
+    name, username = account.get("name") or "", account.get("ig_username") or ""
+    return "📸 " + " · ".join(dict.fromkeys(x for x in (name, username) if x))
+
+
 def _who(conv: dict) -> str:
     username = conv.get("username")
     name = esc(conv.get("name")) if conv.get("name") else ""
