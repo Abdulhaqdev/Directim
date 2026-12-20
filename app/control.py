@@ -54,7 +54,7 @@ READ_TOOLS = [
      "input_schema": _obj({"conv_id": STR, "limit": {**INT, "description": "Standart 30"}}, ["conv_id"])},
     {"name": "mahsulotlar", "description": "Katalogdan mahsulot qidirish (nom, kalit so'z, tavsif bo'yicha). id, narx, eski narx, mavjudlik, manba.",
      "input_schema": _obj({"qidiruv": STR, "limit": {**INT, "description": "Standart 15"}})},
-    {"name": "profillar", "description": "Instagram profillari: id, nom, username, ulanganmi, kategoriyalar, asosiy sozlamalar.",
+    {"name": "profillar", "description": "Instagram profillari: id, nom, username, ulanganmi, mahsulotlar soni, asosiy sozlamalar.",
      "input_schema": _obj({})},
     {"name": "profil_korsatmasi", "description": "Profilning to'liq ko'rsatmasi (biznes matni — agent qanday gapirishi, yetkazish, taqiqlar) va YAML sozlamalari.",
      "input_schema": _obj({"profil_id": INT}, ["profil_id"])},
@@ -356,7 +356,7 @@ class ControlAgent:
             except Exception:  # noqa: BLE001
                 cfg = {}
             out.append({"profil_id": a["id"], "nom": a["name"], "instagram": a.get("ig_username"), "faol": bool(a.get("active")),
-                        "instagram_ulangan": bool(a.get("ig_user_id") and a.get("ig_token")), "kategoriyalar": a.get("categories"),
+                        "instagram_ulangan": bool(a.get("ig_user_id") and a.get("ig_token")), "mahsulotlar_soni": len(self.db.products_of(a)),
                         "direct": (cfg.get("direct") or {}).get("yoqilgan"), "komment": (cfg.get("komment") or {}).get("yoqilgan"),
                         "test_rejimi": (cfg.get("test_rejimi") or {}).get("yoqilgan")})
         return out

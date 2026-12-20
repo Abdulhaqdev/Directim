@@ -214,4 +214,41 @@
     if (!tr || e.target.closest("a,button,input,select,label")) return;
     window.location.href = tr.dataset.href;
   });
+
+  // 12) Profil mahsulotlarini belgilash: kategoriya va «Hammasi» belgilari, sanoq, qidiruv
+  var picker = document.querySelector("[data-picker]"), pickSearch = picker && picker.querySelector("[data-pick-search]");
+  function boxes(root, shownOnly) { return Array.from(root.querySelectorAll((shownOnly ? ".pick-row:not([hidden]) " : "") + "[name=tanlandi]")); }
+  function mark(head, list) {
+    var n = list.filter(function (b) { return b.checked; }).length;
+    head.checked = n > 0 && n === list.length; head.indeterminate = n > 0 && n < list.length;
+    return n;
+  }
+  function recount() {
+    picker.querySelectorAll(".pick-cat").forEach(function (cat) {
+      cat.querySelector("[data-pick-n]").textContent = mark(cat.querySelector("[data-pick-all]"), boxes(cat));
+    });
+    picker.querySelector("[data-pick-count]").textContent = mark(picker.querySelector("[data-pick-master]"), boxes(picker));
+  }
+  if (pickSearch) {
+    recount();
+    picker.addEventListener("change", function (e) {
+      var cat = e.target.closest(".pick-cat"), root = e.target.matches("[data-pick-master]") ? picker : e.target.matches("[data-pick-all]") ? cat : null;
+      if (root) boxes(root, true).forEach(function (b) { b.checked = e.target.checked; });  // qidiruv yoqiq bo'lsa, faqat ko'ringanlari
+      recount();
+    });
+    pickSearch.addEventListener("input", function (e) {
+      e.stopPropagation();  // qidirish — o'zgarish emas
+      var q = pickSearch.value.trim().toLowerCase(), any = false;
+      picker.querySelectorAll(".pick-cat").forEach(function (cat) {
+        var hit = false;
+        if (cat.dataset.was === undefined) cat.dataset.was = cat.open ? "1" : "";
+        cat.querySelectorAll(".pick-row").forEach(function (row) { row.hidden = row.dataset.name.indexOf(q) < 0; hit = hit || !row.hidden; });
+        cat.hidden = !hit; any = any || hit;
+        cat.open = q ? hit : !!cat.dataset.was;
+        if (!q) delete cat.dataset.was;
+      });
+      picker.querySelector("[data-pick-none]").hidden = any;
+    });
+    pickSearch.addEventListener("keydown", function (e) { if (e.key === "Enter") e.preventDefault(); });
+  }
 })();

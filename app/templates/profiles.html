@@ -12,7 +12,7 @@
       <div class="who">{{ avatar(a.name, a.id) }}
         <div class="grow"><a href="/profil/{{ a.id }}" class="strong ellipsis" style="display:block">{{ a.name }}</a>
           <div class="small muted ellipsis">{% if linked %}@{{ a.ig_username }}{% else %}Instagram ulanmagan{% endif %}</div>
-          <div class="small faint row" style="gap:5px;margin-top:2px">{{ icon('tag', 'sm') }}<span class="ellipsis">{{ a.categories if a.categories != '*' else 'Butun katalog' }}</span></div></div>
+          <div class="small faint row" style="gap:5px;margin-top:2px">{{ icon('tag', 'sm') }}<span class="ellipsis">{{ 'Butun katalog' if sold[a.id] == total else sold[a.id] ~ ' ta mahsulot' }}</span></div></div>
         {% if not a.active %}<span class="badge">o'chiq</span>{% elif linked %}<span class="badge ok"><span class="dot ok"></span>ulangan</span>{% else %}<span class="badge warn">ulash kerak</span>{% endif %}
       </div>
       <div class="acts">
@@ -23,12 +23,9 @@
     {% endfor %}
   </section>
   <section class="card" id="yangi" aria-labelledby="new-h">
-    <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('plus') }}</span><div><h2 id="new-h">Yangi profil</h2><p class="sub">Nomini yozing, keyin Instagram'ni ulaysiz.</p></div></div></div>
+    <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('plus') }}</span><div><h2 id="new-h">Yangi profil</h2><p class="sub">Nomini yozing, keyin Instagram'ni ulab, sotadigan mahsulotlarini belgilaysiz.</p></div></div></div>
     <form method="post" action="/profillar/yangi">
       <div class="field"><label for="p-name">Nomi</label><input id="p-name" type="text" name="name" placeholder="Masalan: Soatlar do'koni" required></div>
-      <div class="field"><label for="p-cat">Qaysi mahsulotlarni sotadi</label>
-        <input id="p-cat" type="text" name="categories" value="*" list="catlist"><datalist id="catlist"><option>*</option>{% for c in categories %}<option>{{ c }}</option>{% endfor %}</datalist>
-        <span class="hint">Kategoriyalarni vergul bilan yozing. «*» butun katalogni bildiradi.{% if categories %} Mavjud: {{ categories|join(', ') }}.{% endif %}</span></div>
       <button class="btn block">{{ icon('plus') }}Profil qo'shish</button>
     </form>
   </section>

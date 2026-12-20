@@ -26,7 +26,7 @@ AI javob beradi, narxni aytadi, raqam so'raydi ──► raqam olindi ──► 
 Har bir Instagram profil — alohida agent: o'z biznes matni (yetkazish, to'lov, uslub), sozlamalari va Telegram guruhi bor.
 
 ### Umumiy katalog
-Barcha mahsulotlar bitta katalogda turadi, **kategoriya** bilan. Profil qaysi kategoriyalarni sotishini o'zingiz tanlaysiz:
+Barcha mahsulotlar bitta katalogda turadi, **kategoriya** bilan. Profil nimani sotishini o'zingiz belgilaysiz (Profillar → profil → «Bu profil sotadigan mahsulotlar»). To'liq belgilangan kategoriyaga qo'shilgan yangi mahsulot ham o'zi sotuvga kiradi. Shu yerda mahsulotga profilning alohida Shoxmarket oqimi yoziladi. Masalan:
 
 | Profil | Kategoriyalar |
 |---|---|
@@ -52,7 +52,7 @@ Jadval ustunlari: `nomi, kategoriya, narx, narx_izoh, tavsif, variantlar, mavjud
    - siz panelda o'zgartirgan nom, kategoriya, shablon va tavsif keyingi yangilanishda o'zgarmaydi;
    - bitta mahsulot sahifasining manzilini ham bersa bo'ladi. Shunda faqat o'sha mahsulot olinadi.
 
-   Saytdagi kategoriya nomini profilga ham yozing. Masalan shoxmarket'dagi «Bolalar uchun» va «Sovg'alar» mahsulotlari bolalar profilida chiqishi uchun shu profilning kategoriyalariga `Bolalar uchun, Sovg'alar` deb yozasiz.
+   So'ng profil sahifasida kerakli kategoriyalarni belgilang. Masalan shoxmarket'dagi «Bolalar uchun» va «Sovg'alar» mahsulotlari bolalar profilida chiqishi uchun shu ikki kategoriyani to'liq belgilaysiz.
    Import qiluvchi istalgan saytda ishlaydi. Avval sahifadagi standart mahsulot ma'lumotini (JSON-LD), keyin meta teglarni va sahifa tuzilishini o'qiydi. Tuzilishi notanish saytda mahsulotni Claude sahifa matnidan o'qib ajratib oladi.
 
 ### Xotira
@@ -96,7 +96,7 @@ Xotirani panelning «Xotira» bo'limida tahrirlash va o'chirish mumkin. Javob fa
 1. Chrome'da kerakli Instagram akkauntga kirib turing.
 2. Panelda: «Profillar» → **+ Instagram bilan ulash**. Kitoblar profili uchun esa uning sahifasidagi **Instagram bilan ulash** tugmasini bosing.
 3. Instagram oynasida **Ruxsat berish** ni bosing. Shundan keyin profil o'zi yaratiladi, webhook yoqiladi va postlar yuklanadi. Token har 7 kunda avtomatik yangilanadi.
-4. Profil sahifasida kategoriyalarni (masalan «Bolalar, Naborlar») va biznes matnini to'ldiring.
+4. Profil sahifasida sotiladigan mahsulotlarni belgilang (masalan «Bolalar» va «Naborlar») va biznes matnini to'ldiring.
 5. Instagram ilovasida: Sozlamalar → Xabarlar → **Ulangan vositalar** → xabarlarga ruxsat bering.
 
 Boshqa akkauntni ulash uchun Chrome'da Instagram'dan chiqib, o'sha akkauntga kiring va yana tugmani bosing.

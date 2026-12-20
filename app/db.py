@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     ig_token TEXT,
     tg_topic TEXT,                    -- guruhdagi topigi: '' = standart, 'tur' = xabar turi bo'yicha, 'p<id>' = shu profil topigi
     tg_chat_id TEXT,                  -- lidlar va savollar shu guruhga (bo'sh = umumiy guruh)
-    categories TEXT DEFAULT '*',      -- qaysi katalog kategoriyalarini sotadi: "Kitoblar, Dekor" yoki "*"
+    categories TEXT DEFAULT '*',      -- qaysi katalog kategoriyalarini sotadi: "Kitoblar, Dekor", "*" hammasi, "-" hech biri (+ account_products)
     business_text TEXT DEFAULT '',
     settings_yaml TEXT DEFAULT '',
     active INTEGER DEFAULT 1,
@@ -94,6 +94,13 @@ CREATE TABLE IF NOT EXISTS media (            -- xabardagi rasmlar (fayllar data
     link TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_media_message ON media(message_id);
+CREATE TABLE IF NOT EXISTS account_products (  -- profilning alohida tanlagan mahsulotlari va o'z Shoxmarket oqimlari
+    account_id INTEGER,
+    product_id INTEGER,
+    picked INTEGER DEFAULT 0,                -- 1 = kategoriyasi to'liq tanlanmagan, lekin shu mahsulotni sotadi
+    stream TEXT DEFAULT '',                  -- shu profilning oqimi; bo'sh — mahsulotning umumiy oqimi
+    PRIMARY KEY(account_id, product_id)
+);
 CREATE TABLE IF NOT EXISTS market_orders (    -- Shoxmarket'ga yuborilgan lidlar (bitta lidda bir nechta mahsulot bo'lishi mumkin)
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     lead_id INTEGER,
@@ -232,6 +239,7 @@ def conv_key(account_id: int, igsid: str) -> str:
     return f"{account_id}:{igsid}"
 
 
+NO_CATEGORY = "-"  # profil birorta kategoriyani to'liq sotmaydi (bo'sh qiymat eski bazalarda «hammasi» degani)
 MEDIA_TRIES = 12  # ~2 soat davomida urinib ko'riladi
 
 
@@ -507,6 +515,14 @@ class DB:
                 self.update_product(product_id, **fill)
             for table in ("memory", "gaps", "market_orders"):
                 self._exec(f"UPDATE {table} SET product_id=? WHERE product_id=?", (product_id, copy["id"]))
+            for acc in self.list_accounts():  # nusxani sotayotgan profil birlashgan mahsulotni ham sotaveradi
+                sold = {p["id"] for p in self.products_of(acc)}
+                mine = self.account_products(acc["id"])
+                picked = int(copy["id"] in sold and product_id not in sold or mine.get(product_id, {}).get("picked", 0))
+                stream = next((mine[i]["stream"] for i in (product_id, copy["id"]) if mine.get(i, {}).get("stream")), "")
+                if picked or stream:
+                    self._exec("INSERT OR REPLACE INTO account_products(account_id, product_id, picked, stream) VALUES (?,?,?,?)",
+                               (acc["id"], product_id, picked, stream))
             self.delete_product(copy["id"])
         self._exec("UPDATE products SET source_url=?, source='sayt:shoxmarket.uz' WHERE id=?", (url, product_id))
 
@@ -514,24 +530,76 @@ class DB:
         # Xotira yo'qolmasin: mahsulotga bog'langan javoblar umumiy javobga aylanadi
         self._exec("UPDATE memory SET product_id=NULL WHERE product_id=?", (product_id,))
         self._exec("UPDATE gaps SET product_id=NULL WHERE product_id=?", (product_id,))
+        self._exec("DELETE FROM account_products WHERE product_id=?", (product_id,))
         self._exec("DELETE FROM products WHERE id=?", (product_id,))
 
-    def get_product(self, product_id: int | None) -> dict | None:
+    def get_product(self, product_id: int | None, account_id: int | None = None) -> dict | None:
+        """account_id berilsa, «stream» — shu profilning oqimi (kiritilmagan bo'lsa mahsulotning umumiy oqimi)."""
         if not product_id:
             return None
         row = self._one("SELECT * FROM products WHERE id=?", (product_id,))
         if row:
             row["post_ids"] = json.loads(row.get("post_ids") or "[]")
+            if account_id:
+                row["stream"] = self.account_products(account_id).get(product_id, {}).get("stream") or row.get("stream")
         return row
 
-    def list_products(self, categories: list[str] | None = None) -> list[dict]:
-        """categories=None yoki ['*'] — hammasi; aks holda faqat shu kategoriyalar."""
+    # --- Profil sotadigan mahsulotlar: to'liq tanlangan kategoriyalar (accounts.categories) + alohida tanlanganlari ---
+    def account_products(self, account_id: int) -> dict[int, dict]:
+        return {r["product_id"]: r for r in self._all("SELECT * FROM account_products WHERE account_id=?", (account_id,))}
+
+    def products_of(self, account: dict) -> list[dict]:
+        """Profil sotadigan mahsulotlar; «stream» — shu profilning oqimi."""
+        own, wanted = self.account_products(account["id"]), self._wanted(account)
+        rows = []
+        for p in self.list_products():
+            mine = own.get(p["id"], {})
+            if "*" in wanted or (p.get("category") or "").lower() in wanted or mine.get("picked"):
+                p["stream"] = mine.get("stream") or p.get("stream")
+                rows.append(p)
+        return rows
+
+    @staticmethod
+    def _wanted(account: dict) -> set[str]:
+        return {c.lower() for c in split_categories(account.get("categories"))} or {"*"}
+
+    def set_account_products(self, account_id: int, shown: set[int], chosen: set[int], streams: dict[int, str]) -> None:
+        """Paneldagi tanlovni saqlaydi. shown — sahifada ko'ringan mahsulotlar: keyin qo'shilganlari «tanlanmagan» deb hisoblanmaydi.
+        Hammasi belgilangan kategoriya to'liq tanlangan bo'ladi: unga qo'shilgan yangi mahsulot ham sotuvga kiradi."""
+        wanted = self._wanted(self.get_account(account_id) or {})
+        groups: dict[str, list[dict]] = {}
+        for p in self.list_products():
+            groups.setdefault((p.get("category") or "").lower(), []).append(p)
+        full: dict[str, str] = {}
+        for key, items in groups.items():
+            seen = [p for p in items if p["id"] in shown]
+            if all(p["id"] in chosen for p in seen) if seen else ("*" in wanted or key in wanted):
+                full[key] = items[0].get("category") or ""
+        if len(full) == len(groups):
+            categories = "*"
+        else:
+            full = {k: v for k, v in full.items() if k and "," not in k}  # vergulli nom ro'yxatda bo'linib ketadi — bittalab saqlanadi
+            categories = ", ".join(full.values()) or NO_CATEGORY
+        rows = []
+        own = self.account_products(account_id)
+        for p in (p for items in groups.values() for p in items):
+            was = own.get(p["id"], {"picked": 0, "stream": ""})
+            picked = was["picked"]
+            if p["id"] in shown:
+                picked = int(categories != "*" and p["id"] in chosen and (p.get("category") or "").lower() not in full)
+            stream = streams.get(p["id"], was["stream"]).strip()
+            if picked or stream:
+                rows.append((account_id, p["id"], picked, stream))
+        with self.lock:
+            self.conn.execute("UPDATE accounts SET categories=? WHERE id=?", (categories, account_id))
+            self.conn.execute("DELETE FROM account_products WHERE account_id=?", (account_id,))
+            self.conn.executemany("INSERT INTO account_products(account_id, product_id, picked, stream) VALUES (?,?,?,?)", rows)
+            self.conn.commit()
+
+    def list_products(self) -> list[dict]:
         rows = self._all("SELECT * FROM products ORDER BY category, name")
         for r in rows:
             r["post_ids"] = json.loads(r.get("post_ids") or "[]")
-        if categories and "*" not in categories:
-            wanted = {c.lower() for c in categories}
-            rows = [r for r in rows if (r.get("category") or "").lower() in wanted]
         return rows
 
     def product_categories(self) -> list[str]:

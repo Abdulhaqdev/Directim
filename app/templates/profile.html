@@ -5,7 +5,7 @@
 {% set group_icons = {'Agent': 'bot', 'Direct va sotuv': 'chat', 'Kommentlar': 'comment', 'Eslatma va xotira': 'clock', 'Test rejimi': 'flask'} %}
 <header class="page-head">
   <div class="head-id">{{ avatar(acc.name, acc.id, 'xl') }}
-    <div><h1>{{ acc.name }}</h1><p class="num">{% if connected %}@{{ acc.ig_username }}, {% endif %}{{ products|length }} ta mahsulot, {{ 'yoqilgan' if acc.active else "o'chirilgan" }}</p></div></div>
+    <div><h1>{{ acc.name }}</h1><p class="num">{% if connected %}@{{ acc.ig_username }}, {% endif %}{{ sold }} ta mahsulot, {{ 'yoqilgan' if acc.active else "o'chirilgan" }}</p></div></div>
   <div class="row"><a class="btn ghost" href="/sinash?profil={{ acc.id }}">{{ icon('play') }}Sinash</a>
     <a class="btn" href="/instagram/ulash?profil={{ acc.id }}">{{ icon('insta') }}{{ 'Qayta ulash' if connected else 'Instagram bilan ulash' }}</a></div>
 </header>
@@ -65,14 +65,11 @@
   <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('user') }}</span><div><h2 id="main-h">Asosiy</h2></div></div><button class="btn sm">Saqlash</button></div>
   <div class="grid g2" style="gap:16px">
     <div class="field tight"><label for="a-name">Nomi</label><input id="a-name" type="text" name="name" value="{{ acc.name }}" required></div>
-    <div class="field tight"><label for="a-cat">Qaysi mahsulotlarni sotadi <span class="hint">kategoriyalar, «*» hammasi</span></label>
-      <input id="a-cat" type="text" name="categories" value="{{ acc.categories }}" list="catlist"><datalist id="catlist"><option>*</option>{% for c in categories %}<option>{{ c }}</option>{% endfor %}</datalist></div>
     <div class="field tight"><label for="a-tg">Telegram guruh <span class="hint">bo'sh bo'lsa asosiy guruh</span></label>
       <div class="row nowrap"><input id="a-tg" type="text" name="tg_chat_id" value="{{ acc.tg_chat_id or '' }}" placeholder="-100…">
       {% if setup.telegram_bot %}<a class="btn ghost" href="/telegram/ulash?profil={{ acc.id }}" target="_blank" rel="noopener" title="Bu profil uchun alohida guruh">{{ icon('telegram') }}Ulash</a>{% endif %}</div></div>
     <div class="field tight"><label for="a-ig">Instagram username</label><input id="a-ig" type="text" name="ig_username" value="{{ acc.ig_username or '' }}"></div>
   </div>
-  {% if categories %}<p class="small muted" style="margin-top:12px">Mavjud kategoriyalar: {{ categories|join(', ') }}.</p>{% endif %}
   <div class="sw" style="margin-top:12px"><div><div class="t strong">Profil yoqilgan</div><div class="small muted">O'chirsangiz, yangi xabar va izohlar panelga ham yozilmaydi. Faqat AI jim tursin desangiz, buni yoqiq qoldirib, sozlamalardagi Test rejimini yoqing.</div></div>
     <label class="toggle"><input type="checkbox" name="active" value="1" {{ 'checked' if acc.active }} aria-label="Profil yoqilgan"><span></span></label></div>
   <details style="margin-top:12px"><summary>Instagram token va ID (qo'lda)</summary>
@@ -89,15 +86,36 @@
 
 {% if connected %}{{ link_cards() }}{% endif %}
 
-<section class="card flush" id="mahsulotlar" aria-labelledby="pp-h">
-  <div class="card-head pad"><div><h2 id="pp-h">Bu profil sotadigan mahsulotlar</h2><p class="sub">Kategoriyalar bo'yicha katalogdan olinadi.</p></div><a class="btn sm ghost" href="/mahsulotlar">Katalog{{ icon('arrow-right') }}</a></div>
-  {% for p in products[:12] %}
-  <a class="list-row" href="/mahsulot/{{ p.id }}">{% if p.image_url %}<img class="thumb" src="{{ p.image_url }}" alt="" loading="lazy">{% else %}<div class="thumb">{{ icon('box') }}</div>{% endif %}
-    <div class="grow"><div class="strong ellipsis">{{ p.name }}</div><div class="small muted">{{ p.category }}</div></div>
-    <div class="price">{{ '{:,}'.format(p.price).replace(',', ' ') ~ " so'm" if p.price else '—' }}</div></a>
-  {% else %}{{ empty('box', "Mahsulot yo'q", "Kategoriyalarga mos mahsulot topilmadi. Yuqoridagi kategoriyalarni tekshiring.") }}{% endfor %}
-  {% if products|length > 12 %}<div class="small muted" style="padding:14px 20px;border-top:1px solid var(--line)">Yana {{ products|length - 12 }} ta mahsulot bor.</div>{% endif %}
+<form method="post" action="/profil/{{ acc.id }}/mahsulotlar" id="mahsulotlar" data-guard data-picker>
+<section class="card flush" aria-labelledby="pp-h">
+  <div class="card-head pad"><div><h2 id="pp-h">Bu profil sotadigan mahsulotlar</h2><p class="sub">Agent faqat belgilanganlarini taklif qiladi. To'liq belgilangan kategoriyaga qo'shilgan yangi mahsulot ham o'zi sotuvga kiradi.</p></div>
+    <span class="badge num"><span data-pick-count>{{ sold }}</span>&nbsp;/ {{ total }}</span></div>
+  {% if product_groups %}
+  <div class="pick-tools">
+    <div class="searchbox">{{ icon('search') }}<input type="search" placeholder="Nomi bo'yicha qidirish" aria-label="Mahsulotlardan qidirish" data-pick-search autocomplete="off"></div>
+    <label class="pick-check strong"><input type="checkbox" data-pick-master {{ 'checked' if sold == total }}>Hammasi</label>
+  </div>
+  {% for cat, items, n in product_groups %}
+  <details class="pick-cat" {{ 'open' if 0 < n < items|length }}>
+    <summary><input type="checkbox" data-pick-all aria-label="{{ cat }}: hammasini belgilash" {{ 'checked' if n == items|length }}><span class="grow strong">{{ cat }}</span><span class="small muted num"><span data-pick-n>{{ n }}</span> / {{ items|length }}</span></summary>
+    {% for p in items %}
+    <div class="pick-row" data-name="{{ p.name|lower }} {{ p.keywords|default('', true)|lower }}">
+      <input type="hidden" name="korindi" value="{{ p.id }}">
+      <label class="pick-check"><input type="checkbox" name="tanlandi" value="{{ p.id }}" {{- ' checked' if p.sold }}>
+        {% if p.image_url %}<img class="thumb" src="{{ p.image_url }}" alt="" loading="lazy">{% else %}<span class="thumb none">{{ icon('box') }}</span>{% endif %}
+        <span class="grow"><span class="strong">{{ p.name }}</span><span class="small muted num">{{ '{:,}'.format(p.price).replace(',', ' ') ~ " so'm" if p.price else 'narxi yo\'q' }}</span></span></label>
+      <div class="pick-stream"><input type="text" name="oqim_{{ p.id }}" value="{{ p.own_stream }}" placeholder="{{ 'Umumiy: ' ~ p.stream if p.stream else 'Oqim kaliti' }}" aria-label="{{ p.name }}: shu profilning oqim kaliti" autocomplete="off" spellcheck="false">
+        {% if p.ready %}<span class="badge ok">tayyor</span>{% elif not p.in_stock %}<span class="badge warn">tugagan</span>{% elif not p.offer %}<a class="badge" href="/oqimlar" title="Shoxmarket raqamini kiritish">raqam kerak</a>{% else %}<span class="badge info">oqim kerak</span>{% endif %}</div>
+    </div>
+    {% endfor %}
+  </details>
+  {% endfor %}
+  <p class="pick-none small muted" data-pick-none hidden>Bunday mahsulot topilmadi.</p>
+  {% else %}{% call empty('box', "Hali mahsulot yo'q", "Avval katalogga mahsulot qo'shing.") %}<a class="btn sm" href="/mahsulotlar">{{ icon('plus') }}Mahsulotlar</a>{% endcall %}{% endif %}
 </section>
+{% if product_groups %}<p class="small muted">Oqim yozilsa, shu profilning lidi o'sha oqimga ketadi. Bo'sh qoldirilsa, <a class="strong" href="/oqimlar">Oqimlar</a> sahifasidagi umumiy oqim ishlaydi.{% if not has_key %} Yuborish uchun <a class="strong" href="/ulanishlar#shoxmarket">Shoxmarket API kaliti</a> ham kerak.{% endif %}</p>
+<div class="form-actions stick"><button class="btn">Mahsulotlarni saqlash</button>{% if 'mahsulot sotadi' in ok %}<span class="small strong" role="status">{{ ok }}</span>{% endif %}</div>{% endif %}
+</form>
 {% if posts %}<section class="card flush" aria-labelledby="posts-h"><div class="card-head pad"><div><h2 id="posts-h">Instagram postlari <span class="muted num" style="font-weight:500">{{ posts|length }}</span></h2><p class="sub">Agent post matnlarini ham o'qiydi.</p></div></div>
 {% for p in posts[:10] %}<div class="list-row"><code>{{ p.id }}</code><div class="grow small muted ellipsis">{{ p.caption or '' }}</div></div>{% endfor %}</section>{% endif %}
 {% endblock %}

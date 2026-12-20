@@ -741,7 +741,8 @@ async def simulate_reset(pid: int, _: str = Depends(admin)):
 # --- Profillar ---
 @app.get("/profillar")
 async def profiles(request: Request, _: str = Depends(admin), xato: str = "", ok: str = ""):
-    return render(request, "profiles.html", categories=db.product_categories(), xato=xato, ok=ok,
+    return render(request, "profiles.html", xato=xato, ok=ok,
+                  sold={a["id"]: len(db.products_of(a)) for a in db.list_accounts()}, total=len(db.list_products()),
                   profiles=agent.profiles)
 
 
@@ -758,7 +759,13 @@ async def profile_page(acc_id: int, request: Request, _: str = Depends(admin), x
     acc = db.get_account(acc_id)
     if not acc:
         raise HTTPException(404)
-    products = db.list_products(agent.profiles[acc_id].categories) if acc_id in agent.profiles else []
+    sold = {p["id"] for p in db.products_of(acc)}
+    own = db.account_products(acc_id)
+    groups_of: dict[str, list] = {}
+    for p in db.list_products():  # «umumiy» — oqim yozilmasa ishlaydigan mahsulotning o'z oqimi
+        mine = own.get(p["id"], {}).get("stream") or ""
+        groups_of.setdefault(p["category"] or "Umumiy", []).append(
+            {**p, "sold": p["id"] in sold, "own_stream": mine, "offer": offer_id(p), "ready": problem({**p, "stream": mine or p.get("stream")}) is None})
     token = acc.get("ig_token") or ""
     cfg = agent.profiles[acc_id].cfg if acc_id in agent.profiles else None
     from .settings import Config
@@ -769,13 +776,14 @@ async def profile_page(acc_id: int, request: Request, _: str = Depends(admin), x
         groups.setdefault(item["group"], []).append(item)
     history = json.loads(db.kv_get(f"tarix:{acc_id}", "") or "{}")
     return render(request, "profile.html", cur=acc, acc=acc, history=history, masked=(token[:6] + "…" + token[-4:]) if len(token) > 12 else "", simple=simple, groups=list(groups.items()),
-                  products=products, categories=db.product_categories(), xato=xato, ok=ok,
+                  product_groups=[(c, items, sum(p["sold"] for p in items)) for c, items in groups_of.items()],
+                  sold=len(sold), total=sum(map(len, groups_of.values())), has_key=agent.market.enabled, xato=xato, ok=ok,
                   posts=agent.profiles[acc_id].posts if acc_id in agent.profiles else [])
 
 
 @app.post("/profil/{acc_id}")
 async def profile_save(acc_id: int, name: str = Form(...), ig_username: str = Form(""), ig_user_id: str = Form(""),
-                       ig_token: str = Form(""), tg_chat_id: str = Form(""), categories: str = Form("*"),
+                       ig_token: str = Form(""), tg_chat_id: str = Form(""),
                        business_text: str = Form(""), settings_yaml: str = Form(""), active: str = Form(""),
                        _: str = Depends(admin)):
     try:
@@ -783,7 +791,7 @@ async def profile_save(acc_id: int, name: str = Form(...), ig_username: str = Fo
     except (yaml.YAMLError, ValueError) as e:
         return back(f"/profil/{acc_id}", xato=f"Sozlamalarda xato: {e}")
     fields = dict(name=name.strip(), ig_username=ig_username.strip().lstrip("@"), ig_user_id=ig_user_id.strip() or None,
-                  tg_chat_id=tg_chat_id.strip(), categories=categories.strip() or "*",
+                  tg_chat_id=tg_chat_id.strip(),
                   business_text=business_text.replace("\r\n", "\n"), settings_yaml=settings_yaml.replace("\r\n", "\n"),
                   active=1 if active else 0)
     if ig_token.strip():
@@ -794,6 +802,22 @@ async def profile_save(acc_id: int, name: str = Form(...), ig_username: str = Fo
         return back(f"/profil/{acc_id}", xato=f"Saqlanmadi: {e}")
     agent.reload()
     return back(f"/profil/{acc_id}", ok="Saqlandi")
+
+
+@app.post("/profil/{acc_id}/mahsulotlar")
+async def profile_products(acc_id: int, request: Request, _: str = Depends(admin)):
+    """Profil sotadigan mahsulotlar va shu profilning Shoxmarket oqimlari."""
+    if not db.get_account(acc_id):
+        raise HTTPException(404)
+    form = await request.form(max_fields=20_000)  # har mahsulotga 3 tagacha maydon, odatdagi chegara 1000
+
+    def ids(name: str) -> set[int]:
+        return {int(v) for v in form.getlist(name) if str(v).isdigit()}
+
+    streams = {int(k[5:]): str(v) for k, v in form.items() if k.startswith("oqim_") and k[5:].isdigit()}
+    db.set_account_products(acc_id, ids("korindi"), ids("tanlandi"), streams)
+    agent.reload()
+    return back(f"/profil/{acc_id}#mahsulotlar", ok=f"Saqlandi: bu profil {len(db.products_of(db.get_account(acc_id)))} ta mahsulot sotadi")
 
 
 # --- «Instagram bilan ulash» (bir bosishda, Morechat'dagidek) ---
@@ -870,7 +894,7 @@ async def instagram_callback(code: str = "", state: str = "", error_description:
                 await agent.refresh_posts(prof)
         names = ", ".join("@" + (a.get("username") or a["id"]) for a in accounts)
         return back(f"/profil/{ids[0]}" if len(ids) == 1 else "/profillar",
-                    ok=f"Ulandi: {names}. Har bir profilning kategoriyalari va biznes matnini tekshiring.")
+                    ok=f"Ulandi: {names}. Har bir profilning mahsulotlari va biznes matnini tekshiring.")
     try:
         code = code.split("#")[0]  # Instagram kod oxiriga "#_" qo'shadi
         token = await iglib.exchange_code(env.ig_app_id, env.ig_app_secret.split(",")[0].strip(), _redirect_uri(), code)
@@ -902,7 +926,7 @@ async def instagram_callback(code: str = "", state: str = "", error_description:
             note = f" Webhook obunasi xato: {e}"
         await agent.refresh_posts(profile)
     db.log("tizim", f"Instagram ulandi: @{username}", acc_id)
-    return back(f"/profil/{acc_id}", ok=f"@{username} ulandi.{note} Endi kategoriyalar va biznes matnini tekshiring.")
+    return back(f"/profil/{acc_id}", ok=f"@{username} ulandi.{note} Endi mahsulotlari va biznes matnini tekshiring.")
 
 
 SIMPLE_SETTINGS = [
@@ -1078,7 +1102,9 @@ async def products_sheets(url: str = Form(""), _: str = Depends(admin)):
 # --- Shoxmarket oqimlari: qaysi mahsulot qaysi oqimga ketadi ---
 @app.get("/oqimlar")
 async def streams_page(request: Request, _: str = Depends(admin), xato: str = "", ok: str = ""):
-    rows = [{**p, "offer": offer_id(p), "problem": problem(p)} for p in db.list_products()]
+    own = {a["name"]: db.account_products(a["id"]) for a in db.list_accounts()}
+    rows = [{**p, "offer": offer_id(p), "problem": problem(p), "own": [name for name, mine in own.items() if mine.get(p["id"], {}).get("stream")]}
+            for p in db.list_products()]
     rows.sort(key=lambda p: (p["offer"] is None, p["category"] or "", p["name"] or ""))
     return render(request, "streams.html", rows=rows, ready=sum(p["problem"] is None for p in rows), has_key=agent.market.enabled, xato=xato, ok=ok)
 

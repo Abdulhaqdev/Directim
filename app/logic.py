@@ -15,7 +15,7 @@ from typing import Callable
 
 from . import market as mk, media, telegram as tgfmt
 from .ai import AI, CommentResult, DMResult, build_knowledge, comment_rules, dm_rules, followup_rules
-from .db import DB, MEDIA_TRIES, conv_key, iso, now, parse_iso, split_categories
+from .db import DB, MEDIA_TRIES, conv_key, iso, now, parse_iso
 from .instagram import IGError, split_text
 from .lang import is_cyrillic
 from .settings import Config
@@ -80,10 +80,6 @@ class Profile:
     @property
     def username(self) -> str:
         return self.account.get("ig_username") or ""
-
-    @property
-    def categories(self) -> list[str]:
-        return split_categories(self.account.get("categories")) or ["*"]
 
     @property
     def tg_chat(self) -> str | None:
@@ -167,7 +163,7 @@ class Agent:
         return None
 
     def products_for(self, profile: Profile) -> list[dict]:
-        return self.db.list_products(profile.categories)
+        return self.db.products_of(profile.account)
 
     def knowledge(self, profile: Profile, with_posts: bool = True) -> str:
         """with_posts=False — komment uchun: o'sha postning matni so'rovga alohida qo'shiladi, qolgan postlar kerak emas."""
@@ -851,7 +847,7 @@ class Agent:
             await self.tg.edit(lead["tg_chat_id"], lead["tg_message_id"], text, buttons=buttons)
 
     def _lead_product(self, lead: dict) -> dict | None:
-        return self.db.get_product(lead["data"].get("product_id"))
+        return self.db.get_product(lead["data"].get("product_id"), lead["account_id"])
 
     def _lead_card(self, lead: dict, account: dict, conv: dict, chosen: dict | None = None) -> tuple[str, tgfmt.Buttons | None]:
         """Telegram'dagi lid kartasi: matni, natijalari va tugmalari. chosen — operator ro'yxatdan tanlagan mahsulot."""
@@ -882,10 +878,10 @@ class Agent:
         arg = int(parts[3]) if len(parts) > 3 else 0
         account = self.db.get_account(lead["account_id"]) or {}
         conv = self.db.get_conv(lead["conv_id"]) or {"id": lead["conv_id"], "phone": lead["phone"]}
-        product = self.db.get_product(arg) if action in ("send", "force", "set", "out") else None
+        product = self.db.get_product(arg, lead["account_id"]) if action in ("send", "force", "set", "out") else None
         toast, chosen = "", None
         if action == "pick":
-            items = self.market.sendable(self.db.list_products(split_categories(account.get("categories"))))
+            items = self.market.sendable(self.db.products_of({**account, "id": lead["account_id"]}))
             if not items:
                 return "Oqim kiritilgan mahsulot yo'q. Panel → Mahsulotlar → Oqimlar"
             text, _ = self._lead_card(lead, account, conv)
@@ -901,7 +897,7 @@ class Agent:
             else:
                 toast = res.message if res.status != "noaniq" else "Javob kelmadi — Shoxmarket panelida tekshiring"
                 if res.status == "xato":
-                    chosen = self.db.get_product(arg)
+                    chosen = self.db.get_product(arg, lead["account_id"])
         elif action == "set":
             chosen = product
         elif action == "out" and product:
