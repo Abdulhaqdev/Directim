@@ -154,3 +154,22 @@ def test_panel_creates_topics_and_explains_problem(two, monkeypatch):  # noqa: F
     assert "Topiclar tayyor" in page and all(name in page for name, *_ in TOPICS.values())
     main.db.kv_set("tg_bot_username", "SotuvBot")
     assert "admin=manage_topics" in client.get("/telegram/ulash", follow_redirects=False).headers["location"]
+
+
+def test_button_finds_group_that_was_already_upgraded():
+    """getChat eski ID'ga xatosiz javob beradi, ko'chgani faqat yozishga uringanda bilinadi (haqiqiy guruhda shunday bo'ldi)."""
+    new = Group()
+
+    def server(request):
+        body = json.loads(request.content)
+        if body["chat_id"] == "-100999":
+            return new(request)
+        if request.url.path.endswith("getChat"):
+            return httpx.Response(200, json={"ok": True, "result": {"id": -5, "type": "group"}})
+        return httpx.Response(400, json={"ok": False, "description": "Bad Request: group chat was upgraded to a supergroup chat",
+                                         "parameters": {"migrate_to_chat_id": -100999}})
+    t = bot(server)
+    seen = []
+    t.on_migrate = lambda old, to: seen.append((old, to))
+    assert run(t.setup_topics()) == "" and seen == [("-100main", "-100999")]
+    assert len(t.topics()) == len(TOPICS) and t.resolve() == "-100999"

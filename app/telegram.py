@@ -105,6 +105,14 @@ class Telegram:
             if all(k in have for k in TOPICS):
                 return ""
             info = await self._call("getChat", {"chat_id": chat})
+            if (info.get("result") or {}).get("type") == "group":
+                # Guruh supergroup'ga ko'chgan bo'lsa ham getChat eski ID'ga javob beraveradi — ko'chganini yozish amali aytadi
+                probe = await self._call("sendChatAction", {"chat_id": chat, "action": "typing"})
+                if new_id := (probe.get("parameters") or {}).get("migrate_to_chat_id"):
+                    self.migrate(chat, str(new_id))
+                    chat = str(new_id)
+                    have = self.topics(chat)
+                    info = await self._call("getChat", {"chat_id": chat})
             if not info.get("ok"):
                 return f"Telegram guruhni ko'rsatmadi: {info.get('description')}"
             if not info["result"].get("is_forum"):
