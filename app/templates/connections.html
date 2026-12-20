@@ -12,6 +12,19 @@
     <button class="btn">Saqlash</button>
   </form>
   {% if setup.claude %}<form method="post" action="/ulanishlar/claude-test" style="margin-top:12px"><button class="btn sm ghost">{{ icon('check-circle') }}Ishlashini tekshirish</button></form>{% endif %}
+  {% if setup.claude %}<div class="credit">
+    <dl class="credit-nums">
+      <div><dt>Qolgan kredit</dt><dd class="{{ 'warn' if kredit.low }}">{% if kredit.left is none %}kiritilmagan{% else %}≈ ${{ '%.2f'|format(kredit.left) }}{% endif %}</dd>
+        {% if kredit.days is not none %}<span class="small muted">shu sarfda {% if kredit.days > 365 %}1 yildan ko'p{% elif kredit.days < 1 %}1 kundan kam{% else %}{{ kredit.days }} kunga{% endif %} yetadi</span>{% endif %}</div>
+      <div><dt>Bugun</dt><dd>${{ '%.2f'|format(kredit.today) }}</dd></div>
+      <div><dt>7 kun</dt><dd>${{ '%.2f'|format(kredit.week) }}</dd></div>
+      <div><dt>30 kun</dt><dd>${{ '%.2f'|format(kredit.month) }}</dd></div>
+    </dl>
+    {% if kredit.low %}<div class="alert err" role="alert">{{ icon('alert') }}<div>Kredit tugayapti. Tugasa, AI mijozlarga javob bermay qoladi. <a href="https://platform.claude.com/spending/billing" target="_blank" rel="noopener">To'ldirish</a></div></div>{% endif %}
+    {% if kredit.unpriced %}<div class="alert info">{{ icon('info') }}<div>{{ kredit.unpriced|join(', ') }} modelining narxi dasturda yo'q, uning sarfi hisobga kirmayapti.</div></div>{% endif %}
+    <form method="post" action="/ulanishlar/kredit" class="row nowrap"><input type="text" inputmode="decimal" name="qoldiq" aria-label="Console'dagi qoldiq, dollarda" placeholder="Console'dagi qoldiq, masalan 12.50" autocomplete="off"><button class="btn sm">Saqlash</button></form>
+    <p class="small muted">Claude qoldiqni dasturga bermaydi. <a href="https://platform.claude.com/spending/billing" target="_blank" rel="noopener">Console, Billing</a> sahifasidagi summani yozing, agent sarfi undan o'zi ayriladi. Hisobni to'ldirsangiz yoki kalit boshqa joyda ham ishlatilsa, summani qayta kiriting.{% if kredit.at %} Oxirgi marta {{ kredit.at|vaqt }} da kiritilgan.{% endif %}</p>
+  </div>{% endif %}
 </section>
 
 <section class="card" id="telegram" aria-labelledby="tg-h">

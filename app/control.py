@@ -215,6 +215,7 @@ class ControlAgent:
                     model=ai.model, max_tokens=16000, system=system, tools=TOOLS, messages=messages,
                     output_config={"effort": "medium"},
                 )
+                ai.note_usage(response)
                 if response.stop_reason == "refusal":
                     reply = "Bu so'rovni bajara olmayman."
                     break

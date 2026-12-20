@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import logging
 import secrets
 import sqlite3
@@ -30,6 +31,7 @@ from .instagram import Instagram, verify_signature
 from .jobs import Job, run_job
 from .logic import Agent
 from .market import Market, offer_id, problem
+from .spend import Spend
 from .settings import CONFIG_DIR, ROOT, default_settings_yaml, env, validate_yaml_dict
 from . import telegram as tgfmt
 from .telegram import Telegram
@@ -56,7 +58,18 @@ env.public_url = (env.public_url or "").rstrip("/")
 
 tg = Telegram(env.telegram_bot_token, env.telegram_chat_id)
 tgfmt.PANEL_URL = env.public_url
-ai = AI(env.anthropic_api_key, env.claude_model, env.claude_effort, env.claude_model_light) if env.anthropic_api_key else None
+spend = Spend(db)
+
+
+def make_ai() -> AI | None:
+    if not env.anthropic_api_key:
+        return None
+    new = AI(env.anthropic_api_key, env.claude_model, env.claude_effort, env.claude_model_light)
+    new.on_usage = spend.note
+    return new
+
+
+ai = make_ai()
 
 
 _ig_clients: dict[tuple[str, str], Instagram] = {}
@@ -99,6 +112,7 @@ def bootstrap() -> None:
 bootstrap()
 agent = Agent(db, tg, ai, make_ig, env.reply_debounce_seconds)
 agent.media_dir = Path(env.db_path).resolve().parent / "media"
+agent.spend = spend
 agent.market = Market(db, lambda: env.shox_api_key, env.shox_endpoint)
 control = ControlAgent(db, agent, tg, telegram_chat=lambda: env.telegram_chat_id)
 
@@ -126,7 +140,7 @@ templates.env.globals["asset_v"] = max((int(p.stat().st_mtime) for p in STATIC_D
 def apply_runtime_config() -> None:
     """Kalitlar o'zgarganda AI va Telegram klientlarini yangilaydi."""
     global ai
-    ai = AI(env.anthropic_api_key, env.claude_model, env.claude_effort, env.claude_model_light) if env.anthropic_api_key else None
+    ai = make_ai()
     agent.ai = ai
     agent.reset_ai_backoff()
     tg.bot_token = env.telegram_bot_token
@@ -468,7 +482,7 @@ def _remember_tg_chat(update: dict) -> None:
 
 @app.get("/ulanishlar")
 async def connections(request: Request, _: str = Depends(admin), xato: str = "", ok: str = ""):
-    return render(request, "connections.html", xato=xato, ok=ok, env=env, mask=_mask, bot_username=db.kv_get("tg_bot_username"),
+    return render(request, "connections.html", xato=xato, ok=ok, env=env, mask=_mask, kredit=spend.summary(), bot_username=db.kv_get("tg_bot_username"),
                   tg_chats=json.loads(db.kv_get("tg_chats", "{}") or "{}"),
                   webhook_url=f"{env.public_url}/webhook" if env.public_url else "",
                   callback_url=f"{env.public_url}/instagram/callback" if env.public_url else "")
@@ -552,6 +566,15 @@ async def telegram_samples(_: str = Depends(admin)):
     return back("/ulanishlar#telegram", ok="Guruhga 5 ta namuna xabar yuborildi." + hint)
 
 
+@app.post("/ulanishlar/kredit")
+async def connections_credit(qoldiq: str = Form(""), _: str = Depends(admin)):
+    raw = qoldiq.replace("$", "").replace(" ", "").replace("\u00a0", "").replace(",", ".")
+    if not re.fullmatch(r"\d{1,6}(\.\d{1,4})?", raw):
+        return back("/ulanishlar#claude", xato="Qoldiqni raqam bilan yozing, masalan 12.50")
+    spend.set_balance(float(raw))
+    return back("/ulanishlar#claude", ok=f"Qoldiq saqlandi: ${float(raw):.2f}. Bundan keyingi sarf o'zi ayriladi.")
+
+
 @app.post("/ulanishlar/claude-test")
 async def connections_claude_test(_: str = Depends(admin)):
     if agent.ai is None:
@@ -561,6 +584,7 @@ async def connections_claude_test(_: str = Depends(admin)):
         r = await agent.ai.client.messages.create(model=agent.ai.model, max_tokens=2000,
                                                   output_config={"effort": "low"},
                                                   messages=[{"role": "user", "content": "Salom! Bir so'z bilan javob ber."}])
+        agent.ai.note_usage(r)
         text = next((b.text for b in r.content if b.type == "text"), "")
         if not text:
             return back("/ulanishlar", xato=f"Claude javob qaytarmadi (stop_reason: {r.stop_reason})")

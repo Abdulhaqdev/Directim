@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -16,6 +17,7 @@ from . import market as mk, media, telegram as tgfmt
 from .ai import AI, CommentResult, DMResult, build_knowledge, comment_rules, dm_rules, followup_rules
 from .db import DB, MEDIA_TRIES, conv_key, iso, now, parse_iso, split_categories
 from .instagram import IGError, split_text
+from .lang import is_cyrillic
 from .settings import Config
 
 # AI'ga yuboriladigan oxirgi xabarlar soni (har so'rovda qayta yuboriladi)
@@ -53,13 +55,9 @@ ALERT_COOLDOWN = timedelta(hours=1)
 REPLY_GRACE = timedelta(minutes=1)    # shundan ko'p javobsiz qolgan xabarni fon vazifasi qayta ko'radi
 COMMENT_RETRY = timedelta(hours=24)   # AI ishlamaganda kelgan komment shu muddat ichida qayta ishlanadi
 OUTBOX_TTL = timedelta(hours=48)      # Telegram shuncha vaqt ulanmasa, eski «operator kerak» xabari endi yuborilmaydi
+AI_IMAGE_BYTES = 4_500_000           # Claude bitta rasm uchun qabul qiladigan hajm (base64'gacha)
 MAX_TRIES = 3                         # AI aynan shu xabarga javob tuza olmasa — necha marta urinamiz
 AI_BACKOFF_MAX = 30                   # daqiqa: AI ishlamayotganda qayta urinishlar orasidagi eng uzun tanaffus
-
-
-def is_cyrillic(text: str) -> bool:
-    letters = [c for c in text if c.isalpha()]
-    return bool(letters) and sum("Ѐ" <= c <= "ӿ" for c in letters) > len(letters) / 2
 
 
 @dataclass
@@ -136,6 +134,7 @@ class Agent:
         self._pending_images: dict[str, list[str]] = {}
         self.media_dir: Path | None = None  # rasmlar papkasi (main.py beradi); bo'sh bo'lsa rasm saqlanmaydi
         self._media_busy: set[int] = set()
+        self.spend = None                     # Claude sarfi hisobi (main.py beradi)
         self.market: mk.Market | None = None  # Shoxmarket (main.py beradi)
         self._inflight_comments: set[str] = set()
         self._alerts: dict[str, object] = {}
@@ -394,9 +393,22 @@ class Agent:
             self.db.update_conv(conv["id"], phone=phone)
 
         if not profile.cfg.get("direct.yoqilgan", True) or not self._allowed(profile, conv.get("username")):
+            await self._silent_lead(profile, conv["id"], text)
             return
         if self.ai_active(conv):
             self._schedule_reply(conv["id"])
+
+    async def _silent_lead(self, profile: Profile, conv_id: str, text: str) -> None:
+        """AI javob bermaydigan rejimda ham (Direct o'chiq yoki test rejimi) raqam qoldirgan mijoz lid bo'ladi."""
+        conv = self.db.get_conv(conv_id)
+        phone = extract_phone(text)
+        if not phone or conv.get("lead_sent"):
+            return
+        lead = {**(conv.get("lead_data") or {}), "phone": phone, "temperature": "issiq", "lead_reason": "raqam qoldirdi",
+                "summary": "AI jim turganda yozdi, javob berilmagan. Suhbatni panelda o'qing."}
+        self.db.update_conv(conv_id, lead_sent=1, lead_data=lead)  # avval belgilanadi: ikkita xabar birdan kelsa ham bitta lid
+        await self.send_lead(profile, {**conv, "phone": phone}, lead, "dm")
+        self.db.log("lid", f"{conv.get('username') or conv['igsid']}: {phone} (AI jim rejimda)", profile.id)
 
     # --- Rasmlar (panelda ko'rsatish uchun) ---
     def _keep_media(self, message_id: int, message: dict) -> None:
@@ -564,6 +576,15 @@ class Agent:
                 return
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _saved_images(self, conv_id: str) -> list[tuple[str, str]]:
+        """Javob kutayotgan rasmlar diskdan: AI yoki server ishlamay turganda kelganlari ham ko'rinsin."""
+        out = []
+        for name in self.db.unanswered_images(conv_id) if self.media_dir else []:
+            path = self.media_dir / name
+            if path.is_file() and path.stat().st_size <= AI_IMAGE_BYTES and (kind := media.TYPES.get(path.suffix.lstrip("."))):
+                out.append((kind, base64.standard_b64encode(path.read_bytes()).decode()))
+        return out
+
     def _build_messages(self, conv: dict, images: list[tuple[str, str]], extra_note: str | None,
                         tail_user: str | None = None) -> list[dict]:
         msgs: list[dict] = []
@@ -586,7 +607,7 @@ class Agent:
             msgs.append({"role": "user", "content": [{"type": "text", "text": text}]})
         for media_type, data in images[:3]:
             msgs[-1]["content"].insert(0, {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
-        state = self._state_note(conv) + (f"\n{extra_note}" if extra_note else "")
+        state = self._state_note(conv) + self._alphabet_note(msgs) + (f"\n{extra_note}" if extra_note else "")
         msgs.append({"role": "system", "content": state})  # o'zgaruvchan holat — kesh prefiksini buzmaydi
         return msgs
 
@@ -600,6 +621,19 @@ class Agent:
         linked = [p for p in self.products_for(profile) if m["post_id"] in p["post_ids"]] if profile else []
         about = f" Bog'langan mahsulot: {', '.join(f'#{p['id']} «{p['name']}»' for p in linked)}." if linked else ""
         return f"[Ulashilgan {name}: bizning {name}.{about} Matni: «{caption}»]"
+
+    @staticmethod
+    def _alphabet_note(msgs: list[dict]) -> str:
+        """Mijozning oxirgi o'zi yozgan gapi qaysi alifboda (qavs ichidagi izohlar hisobga olinmaydi)."""
+        for m in reversed(msgs):
+            for block in reversed(m["content"]) if m["role"] == "user" else []:
+                for line in reversed(re.sub(r"\[[^\]]*\]", "", block.get("text", "")).splitlines()):
+                    if sum(c.isalpha() for c in line) < 3:
+                        continue
+                    if is_cyrillic(line):
+                        return "\n- Mijoz KIRILLda yozyapti: `reply` ni ham faqat kirillda yoz (gapi o'zbekcha bo'lsa o'zbek kirill, aniq ruscha bo'lsa ruscha)."
+                    return "\n- Mijoz LOTINda yozyapti: `reply` ni lotinda yoz."
+        return ""
 
     @staticmethod
     def _state_note(conv: dict) -> str:
@@ -643,10 +677,9 @@ class Agent:
         images, urls = [], []
         if profile.cfg.get("direct.rasm_tushunish", True):
             urls = self._pending_images.pop(conv_id, [])
-            for url in urls:
-                img = await profile.ig.download_image(url)
-                if img:
-                    images.append(img)
+            images = self._saved_images(conv_id)
+            if len(images) < len(urls):  # hali diskka yozilmaganlari bor
+                images = [img for img in [await profile.ig.download_image(url) for url in urls] if img] or images
 
         messages = self._build_messages(conv, images, extra_note, tail_user)
         if not messages:
@@ -1086,7 +1119,8 @@ class Agent:
             return
         base_row = dict(id=comment_id, account_id=profile.id, media_id=media_id, user_id=user_id, username=username, text=text)
         if not profile.cfg.get("komment.yoqilgan", True) or not self._allowed(profile, username):
-            self.db.add_comment(**base_row, category="-", action="o'tkazildi")
+            seen = self.db.get_comment(comment_id) or {}
+            self.db.add_comment(**base_row, category="-", action="o'tkazildi", created_at=seen.get("created_at") or iso())
             return
 
         # Avval yozib qo'yamiz: AI ishlamasa yoki server o'chib qolsa, retry_comments keyin qayta ishlaydi

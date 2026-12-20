@@ -107,6 +107,14 @@ CREATE TABLE IF NOT EXISTS market_orders (    -- Shoxmarket'ga yuborilgan lidlar
     sent_by TEXT,
     created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS ai_usage (         -- Claude sarfi, kun va model bo'yicha (Toshkent kuni)
+    day TEXT,
+    model TEXT,
+    requests INTEGER DEFAULT 0,
+    usd REAL DEFAULT 0,
+    unpriced INTEGER DEFAULT 0,               -- narxi noma'lum modelga ketgan so'rovlar
+    PRIMARY KEY(day, model)
+);
 CREATE INDEX IF NOT EXISTS idx_market_phone ON market_orders(phone, offer_id);
 CREATE INDEX IF NOT EXISTS idx_market_lead ON market_orders(lead_id);
 CREATE TABLE IF NOT EXISTS comments (
@@ -669,6 +677,14 @@ class DB:
         return int(self._exec("INSERT INTO media(message_id, url, kind, post_id, title, created_at) VALUES (?,?,?,?,?,?)",
                               (message_id, url, kind, post_id, title, iso())).lastrowid)
 
+    def unanswered_images(self, conv_id: str, limit: int = 3) -> list[str]:
+        """Oxirgi javobdan keyin mijoz yuborgan, diskda saqlangan rasm fayllari (eskisidan yangisiga)."""
+        rows = self._all("SELECT d.file FROM media d JOIN messages m ON m.id=d.message_id WHERE m.conv_id=? AND m.role='user' "
+                         "AND d.kind='image' AND d.file IS NOT NULL "
+                         "AND m.id>COALESCE((SELECT MAX(id) FROM messages WHERE conv_id=? AND role<>'user'), 0) ORDER BY d.id DESC LIMIT ?",
+                         (conv_id, conv_id, limit))
+        return [r["file"] for r in reversed(rows)]
+
     def get_media(self, media_id: int) -> dict | None:
         return self._one("SELECT * FROM media WHERE id=?", (media_id,))
 
@@ -827,6 +843,21 @@ class DB:
 
     def set_lead_status(self, lead_id: int, status: str, by: str | None = None) -> None:
         self._exec("UPDATE leads SET status=?, closed_at=?, closed_by=? WHERE id=?", (status, iso(), by, lead_id))
+
+    # --- Claude sarfi ---
+    def add_ai_usage(self, day: str, model: str, usd: float | None) -> None:
+        self._exec("INSERT INTO ai_usage(day, model, requests, usd, unpriced) VALUES (?,?,1,?,?) "
+                   "ON CONFLICT(day, model) DO UPDATE SET requests=requests+1, usd=usd+excluded.usd, unpriced=unpriced+excluded.unpriced",
+                   (day, model, usd or 0, int(usd is None)))
+
+    def ai_spent(self, since_day: str = "") -> float:
+        return float((self._one("SELECT SUM(usd) AS s FROM ai_usage WHERE day>=?", (since_day,)) or {}).get("s") or 0)
+
+    def ai_usage_days(self, since_day: str) -> int:
+        return int(self._one("SELECT COUNT(DISTINCT day) AS n FROM ai_usage WHERE day>=?", (since_day,))["n"])
+
+    def ai_unpriced(self) -> list[str]:
+        return [r["model"] for r in self._all("SELECT DISTINCT model FROM ai_usage WHERE unpriced>0 ORDER BY model")]
 
     # --- Shoxmarket'ga yuborilgan lidlar ---
     def reserve_market_order(self, lead: dict, product: dict, phone: str, offer: str, who: str, days: int,
