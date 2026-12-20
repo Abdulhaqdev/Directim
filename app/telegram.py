@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import html
+import time
+import json
+import asyncio
 import logging
 import re
 from datetime import datetime, timezone
@@ -33,6 +36,17 @@ def _markup(buttons: Buttons | None) -> dict | None:
     return {"inline_keyboard": rows}
 
 
+# Guruhdagi topiclar: nomi, belgisi rangi (Telegram faqat 6 ta rangga ruxsat beradi), nima kelishi
+TOPICS: dict[str, tuple[str, int, str]] = {
+    "lid": ("🟢 Lidlar", 0x8EEE98, "Raqam qoldirgan mijozlar. «Sotildi» va «Bo'lmadi» tugmalari bilan."),
+    "operator": ("🙋 Operator kerak", 0xFB6F5F, "Mijoz odam bilan gaplashmoqchi. «AI davom etsin» tugmasi bilan."),
+    "savol": ("❓ Savollar", 0xFFD67E, "AI javobini bilmagan savollar. Reply qilib javob yozasiz."),
+    "izoh": ("🛡 Salbiy izohlar", 0xCB86DB, "Haqorat va spam izohlar. «Qayta ochish» tugmasi bilan."),
+    "tizim": ("⚠️ Tizim", 0x6FB9F0, "Xatolar va hisobotlar, masalan Instagram tokeni ishlamay qolsa."),
+}
+TOPIC_RETRY = 600  # soniya: topiclarni ochib bo'lmasa, shuncha vaqtdan keyin yana urinamiz
+
+
 class Telegram:
     def __init__(self, bot_token: str, default_chat_id: str):
         self.bot_token = bot_token
@@ -40,6 +54,10 @@ class Telegram:
         self.http = httpx.AsyncClient(timeout=20)
         self.migrations: dict[str, str] = {}   # guruh supergroup'ga aylanganda: eski ID → yangi ID
         self.on_migrate = None                 # main.py saqlab qo'yishi uchun
+        self.store = None                      # DB: ochilgan topiclar shu yerda saqlanadi (main.py beradi)
+        self._topic_lock = asyncio.Lock()
+        self._topic_tried: dict[str, float] = {}
+        self.topic_problems: dict[str, str] = {}   # guruh → oxirgi urinishdagi muammo (panelda ko'rinadi)
         self._warned = False                   # "sozlanmagan" ogohlantirishi jurnalga bir marta yoziladi
 
     @property
@@ -62,9 +80,71 @@ class Telegram:
             log.error("Telegram %s ulanish xatosi: %s", method, e)
             return {"ok": False, "description": str(e)}
 
+    # --- Topiclar (forum guruh) ---
+    def topics(self, chat_id: str | None = None) -> dict[str, int]:
+        """Guruhda ochilgan topiclar: tur → message_thread_id."""
+        if not self.store:
+            return {}
+        return json.loads(self.store.kv_get(f"tg_topics:{self.resolve(chat_id)}") or "{}")
+
+    def _save_topics(self, chat: str, topics: dict[str, int]) -> None:
+        self.store.kv_set(f"tg_topics:{chat}", json.dumps(topics))
+
+    async def setup_topics(self, chat_id: str | None = None) -> str:
+        """Yetishmayotgan topiclarni ochadi. Muammo bo'lsa egasiga tushunarli matn qaytaradi, hammasi joyida bo'lsa — ""."""
+        problem = await self._open_topics(self.resolve(chat_id))
+        self.topic_problems[self.resolve(chat_id)] = problem
+        return problem
+
+    async def _open_topics(self, chat: str) -> str:
+        if not self.store or not self.ready(chat):
+            return "Avval bot va guruhni ulang."
+        async with self._topic_lock:  # ikkita xabar birdan kelsa, topic ikki marta ochilmasin
+            self._topic_tried[chat] = time.monotonic()
+            have = self.topics(chat)
+            if all(k in have for k in TOPICS):
+                return ""
+            info = await self._call("getChat", {"chat_id": chat})
+            if not info.get("ok"):
+                return f"Telegram guruhni ko'rsatmadi: {info.get('description')}"
+            if not info["result"].get("is_forum"):
+                return "Guruhda topiclar yoqilmagan. Telegram'da guruh sozlamalaridan «Topics» (Mavzular) ni yoqing."
+            for key, (name, color, _) in TOPICS.items():
+                if key in have:
+                    continue
+                res = await self._call("createForumTopic", {"chat_id": chat, "name": name, "icon_color": color})
+                if not res.get("ok"):
+                    return ("Topic ochib bo'lmadi. Botni guruhda admin qiling va «Manage topics» (Mavzularni boshqarish) huquqini bering. "
+                            f"Telegram: {res.get('description')}")
+                have[key] = res["result"]["message_thread_id"]
+                self._save_topics(chat, have)
+            return ""
+
+    async def _thread(self, chat: str, topic: str | None) -> int | None:
+        if not topic or not self.store:
+            return None
+        if topic not in self.topics(chat) and time.monotonic() - self._topic_tried.get(chat, -TOPIC_RETRY) >= TOPIC_RETRY:
+            problem = await self.setup_topics(chat)
+            if problem:
+                log.info("Topiclar yo'q, xabarlar guruhning umumiy oqimiga ketadi: %s", problem)
+        elif self._topic_lock.locked():
+            async with self._topic_lock:  # topiclar hozir ochilyapti — tugashini kutamiz
+                pass
+        return self.topics(chat).get(topic)
+
+    def migrate(self, old: str, new: str) -> None:
+        """Guruh supergroup'ga aylandi (topic yoqilganda ham shunday bo'ladi): ID'si o'zgaradi."""
+        if self.migrations.get(old) == new:
+            return
+        log.warning("Telegram guruh %s → %s ga ko'chdi", old, new)
+        self.migrations[old] = new
+        if self.on_migrate:
+            self.on_migrate(old, new)
+
     async def send(self, text: str, chat_id: str | None = None, reply_to: int | None = None,
-                   buttons: Buttons | None = None) -> int | None:
-        """Xabar yuboradi, Telegram message_id qaytaradi (xato bo'lsa None)."""
+                   buttons: Buttons | None = None, topic: str | None = None, thread: int | None = None) -> int | None:
+        """Xabar yuboradi, Telegram message_id qaytaradi (xato bo'lsa None).
+        topic — TOPICS kaliti. Topic bo'lmasa, o'chirilgan yoki yopilgan bo'lsa, xabar umumiy oqimga ketadi: lid yo'qolmasin."""
         chat = self.resolve(chat_id)
         if not self.ready(chat_id):
             if not self._warned:  # matn yozilmaydi: ichida mijozning telefon raqami bo'lishi mumkin
@@ -82,17 +162,28 @@ class Telegram:
         markup = _markup(buttons)
         if markup:
             body["reply_markup"] = markup
-        for _ in range(2):
+        thread = thread or await self._thread(chat, topic)
+        if thread:
+            body["message_thread_id"] = thread
+        for _ in range(4):
             data = await self._call("sendMessage", body)
             if data.get("ok"):
                 return data["result"]["message_id"]
             new_id = (data.get("parameters") or {}).get("migrate_to_chat_id")
             if new_id:
-                log.warning("Telegram guruh %s → %s ga ko'chdi", chat, new_id)
-                self.migrations[chat] = str(new_id)
-                if self.on_migrate:
-                    self.on_migrate(chat, str(new_id))
+                self.migrate(chat, str(new_id))
                 body["chat_id"] = chat = str(new_id)
+                body.pop("message_thread_id", None)
+                continue
+            problem = str(data.get("description") or "").lower()
+            if "message_thread_id" in body and ("thread" in problem or "topic" in problem):
+                old = body.pop("message_thread_id")
+                have = self.topics(chat)
+                if topic and "closed" not in problem and have.get(topic) == old:  # topic o'chirilgan — yangisini ochamiz
+                    self._save_topics(chat, {k: v for k, v in have.items() if k != topic})
+                    await self.setup_topics(chat)
+                    if new := self.topics(chat).get(topic):
+                        body["message_thread_id"] = new
                 continue
             log.error("Telegram xato: %s", str(data)[:300])
             return None

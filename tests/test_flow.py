@@ -73,6 +73,11 @@ class FakeTG:
     def __init__(self):
         self.sent = []  # (chat, text, reply_to)
         self.migrations = {}
+        self.topics_used, self.threads_used, self.setups = [], [], []
+
+    async def setup_topics(self, chat_id=None):
+        self.setups.append(self.resolve(chat_id))
+        return ""
 
     def resolve(self, chat_id=None):
         chat = str(chat_id or self.default_chat_id)
@@ -81,8 +86,10 @@ class FakeTG:
     def ready(self, chat_id=None):
         return True
 
-    async def send(self, text, chat_id=None, reply_to=None, buttons=None):
+    async def send(self, text, chat_id=None, reply_to=None, buttons=None, topic=None, thread=None):
         self.sent.append((chat_id or self.default_chat_id, text, reply_to))
+        self.topics_used.append(topic)
+        self.threads_used.append(thread)
         self.buttons = getattr(self, "buttons", [])
         self.buttons.append(buttons)
         return 1000 + len(self.sent)
@@ -728,7 +735,7 @@ def test_new_message_during_reply_is_not_cancelled(setup):
     a.debounce = 0.05
     orig_send = tg.send
 
-    async def slow_tg(text, chat_id=None, reply_to=None, buttons=None):
+    async def slow_tg(text, chat_id=None, reply_to=None, buttons=None, **kw):
         await asyncio.sleep(0.2)
         return await orig_send(text, chat_id, reply_to, buttons)
 

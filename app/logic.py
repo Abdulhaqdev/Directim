@@ -229,7 +229,7 @@ class Agent:
             return
         self._alerts[full_key] = now()
         name = f"{profile.account.get('name')} (@{profile.username})" if profile else "Tizim"
-        await self.tg.send(f"⚠️ <b>{tgfmt.esc(name)}</b>\n{tgfmt.esc(text)}", profile.tg_chat if profile else None)
+        await self.tg.send(f"⚠️ <b>{tgfmt.esc(name)}</b>\n{tgfmt.esc(text)}", profile.tg_chat if profile else None, topic="tizim")
         self.db.log("xato", text, profile.id if profile else None)
 
     async def _ig_failed(self, profile: Profile, e: Exception, action: str) -> None:
@@ -738,7 +738,7 @@ class Agent:
             updates["lead_sent"] = 1
         elif phone_changed or (conv.get("lead_sent") and newly_filled):
             lead["phone"] = phone
-            await self.tg.send(tgfmt.lead_message(profile.account, fresh, lead, source, update=True), profile.tg_chat)
+            await self.tg.send(tgfmt.lead_message(profile.account, fresh, lead, source, update=True), profile.tg_chat, topic="lid")
         self.db.update_conv(conv_id, **updates)
         if conv.get("lead_sent") and lead != (conv.get("lead_data") or {}):
             await self._refresh_lead(profile, fresh, lead)
@@ -766,7 +766,7 @@ class Agent:
         """«Operator kerak» xabari. Telegram ishlamasa navbatga yoziladi — mijoz e'tiborsiz qolmasin."""
         text = tgfmt.handoff_message(profile.account, conv, reason, last_text)
         buttons = tgfmt.handoff_buttons(conv["id"])
-        if not await self.tg.send(text, profile.tg_chat, buttons=buttons):
+        if not await self.tg.send(text, profile.tg_chat, buttons=buttons, topic="operator"):
             self.db.add_outbox(profile.id, text, buttons)
 
     async def flush_outbox(self) -> int:
@@ -775,7 +775,7 @@ class Agent:
             chat = self._chat(self.profiles.get(row["account_id"]))
             if not self.tg.ready(chat):
                 continue
-            if not await self.tg.send(row["text"], chat, buttons=row["buttons"]):
+            if not await self.tg.send(row["text"], chat, buttons=row["buttons"], topic="operator"):
                 break
             self.db.delete_outbox(row["id"])
             sent += 1
@@ -803,7 +803,7 @@ class Agent:
     async def _send_gap(self, profile: Profile, gap: dict, conv: dict | None, product: dict | None) -> None:
         msg_id = await self.tg.send(tgfmt.gap_message(profile.account, conv, gap["question"], product, gap["id"],
                                                       gap.get("hits") or 1, iso()), profile.tg_chat,
-                                    buttons=tgfmt.gap_buttons(gap["id"]))
+                                    buttons=tgfmt.gap_buttons(gap["id"]), topic="savol")
         if msg_id:
             # Guruh ID'si yuborilgandan KEYIN olinadi: shu yuborishda supergroup'ga ko'chgan bo'lishi mumkin
             self.db.set_gap_tg(gap["id"], self._chat(profile), msg_id)
@@ -812,7 +812,7 @@ class Agent:
         """Lidni bazaga yozadi va Telegram'ga «Sotildi / Bo'lmadi» tugmalari bilan yuboradi."""
         lead_id = self.db.add_lead(profile.id, conv["id"], lead.get("phone") or conv.get("phone"), lead, source, tg_sent=False)
         text, buttons = self._lead_card(self.db.get_lead(lead_id), profile.account, conv)
-        msg_id = await self.tg.send(text, profile.tg_chat, buttons=buttons)
+        msg_id = await self.tg.send(text, profile.tg_chat, buttons=buttons, topic="lid")
         if msg_id:
             self.db.mark_lead_sent(lead_id, self._chat(profile), msg_id)
         return msg_id
@@ -950,7 +950,13 @@ class Agent:
         if update.get("callback_query"):
             await self._handle_callback(update["callback_query"], admin_ids)
             return
+        if update.get("my_chat_member"):
+            await self._bot_rights_changed(update["my_chat_member"])
+            return
         msg = update.get("message") or {}
+        if msg.get("migrate_to_chat_id"):
+            self.tg.migrate(str(msg["chat"]["id"]), str(msg["migrate_to_chat_id"]))
+            return
         text = (msg.get("text") or "").strip()
         chat_id = str((msg.get("chat") or {}).get("id", ""))
         user_id = str((msg.get("from") or {}).get("id", ""))
@@ -960,27 +966,36 @@ class Agent:
             await self._handle_command(text, chat_id, user_id, admin_ids, msg)
             return
         reply_to = msg.get("reply_to_message") or {}
+        thread = msg.get("message_thread_id") if msg.get("is_topic_message") else None
         if not reply_to or (admin_ids and user_id not in admin_ids):
             return
         gap = self.db.gap_by_tg(chat_id, reply_to.get("message_id"))
         if not gap:
             return
         if gap["status"] == "javob_berildi":
-            await self.tg.send("Bu savolga allaqachon javob berilgan. O'zgartirish uchun panel → Xotira.", chat_id, msg.get("message_id"))
+            await self.tg.send("Bu savolga allaqachon javob berilgan. O'zgartirish uchun panel → Xotira.", chat_id, msg.get("message_id"), thread=thread)
             return
         if gap["status"] != "kutilmoqda":
             self.db.set_gap(gap["id"], None, "kutilmoqda")
         sent = await self.answer_gap(gap["id"], text, source="telegram")
         prof = self.profiles.get(gap["account_id"])
         account = prof.account if prof else {}
-        await self.tg.send(tgfmt.gap_saved_message(account, gap["question"], text, sent), chat_id, msg.get("message_id"))
+        await self.tg.send(tgfmt.gap_saved_message(account, gap["question"], text, sent), chat_id, msg.get("message_id"), thread=thread)
         await self.tg.edit(chat_id, reply_to["message_id"],
                            tgfmt.stamp(tgfmt.gap_message(account, None, gap["question"], self.db.get_product(gap.get("product_id")), gap["id"]),
                                        "✅ Javob berildi"))
 
+    async def _bot_rights_changed(self, change: dict) -> None:
+        """Bot guruhda admin qilindi — topiclarni darhol ochamiz."""
+        chat_id = str((change.get("chat") or {}).get("id", ""))
+        member = change.get("new_chat_member") or {}
+        if member.get("status") == "administrator" and member.get("can_manage_topics") and self._known_chat(chat_id):
+            await self.tg.setup_topics(chat_id)
+
     async def _handle_command(self, text: str, chat_id: str, user_id: str, admin_ids: set[str], msg: dict) -> None:
         cmd, _, arg = text.partition(" ")
         cmd = cmd.split("@")[0].lower()
+        thread = msg.get("message_thread_id") if msg.get("is_topic_message") else None  # qaysi topicda so'ralsa, o'sha yerda javob
         if cmd == "/start" and arg.startswith("bind_"):
             target = self.db.kv_get(f"tg_bind:{arg}")
             if not target:
@@ -1000,7 +1015,9 @@ class Agent:
                 acc = self.db.get_account(int(target)) or {}
                 where = f"«{acc.get('name')}» profili"
             self.db.log("telegram", f"{title} guruhi ulandi → {where}")
-            await self.tg.send(f"✅ <b>Telegram-guruh ulandi</b>\n{tgfmt.esc(where)} lidlari, savollari va ogohlantirishlari shu yerga keladi.\n\n"
+            problem = await self.tg.setup_topics(chat_id)
+            topics = f"⚠️ Xabarlar hozircha bitta oqimga keladi. {tgfmt.esc(problem)}" if problem else "Har xabar o'z topigiga tushadi."
+            await self.tg.send(f"✅ <b>Telegram-guruh ulandi</b>\n{tgfmt.esc(where)} lidlari, savollari va ogohlantirishlari shu yerga keladi.\n{topics}\n\n"
                                "Buyruqlar: /holat — bugungi natijalar, /savollar — javob kutayotgan savollar", chat_id)
             return
         if admin_ids:
@@ -1012,11 +1029,11 @@ class Agent:
             st = self.db.lead_stats(1)
             pending = len(self.db.list_gaps(status="kutilmoqda"))
             await self.tg.send(f"📊 <b>Oxirgi 24 soat</b>\n🟢 Lidlar: {st['jami']}\n💰 Sotildi: {st['sotildi']}\n"
-                               f"🚫 Bo'lmadi: {st['bolmadi']}\n❓ Javob kutayotgan savollar: {pending}", chat_id)
+                               f"🚫 Bo'lmadi: {st['bolmadi']}\n❓ Javob kutayotgan savollar: {pending}", chat_id, thread=thread)
         elif cmd == "/savollar":
             gaps = self.db.list_gaps(status="kutilmoqda")[:10]
             if not gaps:
-                await self.tg.send("🎉 Javob kutayotgan savol yo'q", chat_id)
+                await self.tg.send("🎉 Javob kutayotgan savol yo'q", chat_id, thread=thread)
             for gap in gaps:
                 profile = self.profiles.get(gap["account_id"])
                 if profile:
@@ -1187,7 +1204,7 @@ class Agent:
             if profile.cfg.get("moderatsiya.telegramga_yuborish", True):
                 await self.tg.send(tgfmt.moderation_message(profile.account, username, text, category, actions[-1],
                                                             media.get("permalink")), profile.tg_chat,
-                                   buttons=tgfmt.moderation_buttons(profile.id, comment_id, actions[-1]))
+                                   buttons=tgfmt.moderation_buttons(profile.id, comment_id, actions[-1]), topic="izoh")
         else:
             want_dm = category in ("SAVOL", "XARID", "SHIKOYAT") and profile.cfg.get("komment.directga_yozish", True)
             dm_ok = False
@@ -1329,7 +1346,7 @@ class Agent:
         if report["takliflar"] or report["savollar"]:
             await self.tg.send(f"📚 <b>{tgfmt.esc(profile.account.get('name'))}</b>: eski yozishmalar o'rganildi — "
                                f"{report['takliflar']} ta javob taklifi va {report['savollar']} ta savol panelda tasdiqlashingizni kutmoqda.",
-                               profile.tg_chat)
+                               profile.tg_chat, topic="tizim")
         return report
 
     # --- Sinov (panelda): Instagram'ga hech narsa yuborilmaydi, faqat nima bo'lishini ko'rsatadi ---
@@ -1435,7 +1452,7 @@ class Agent:
                 continue
             conv = self.db.get_conv(lead["conv_id"]) or {"id": lead["conv_id"], "phone": lead["phone"]}
             text, buttons = self._lead_card(lead, account, conv)
-            msg_id = await self.tg.send(text, chat, buttons=buttons)
+            msg_id = await self.tg.send(text, chat, buttons=buttons, topic="lid")
             if not msg_id:
                 down.add(chat)  # bu guruh hozir qabul qilmayapti — qolganini keyingi safar
                 continue

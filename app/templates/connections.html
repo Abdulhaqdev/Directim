@@ -46,17 +46,18 @@
       <details style="margin-top:12px"><summary>Guruh ID'sini qo'lda kiritish</summary>
         <form method="post" action="/ulanishlar" class="row nowrap" style="margin-top:10px"><input type="text" name="telegram_chat_id" aria-label="Guruh ID" value="{{ env.telegram_chat_id }}" placeholder="-100…"><button class="btn sm">Saqlash</button></form></details>
     </div></div>
-    <div class="todo" style="align-items:flex-start"><span class="todo-mark">3</span><div class="b"><div class="strong">Har bir profilga alohida guruh <span class="faint" style="font-weight:400">(ixtiyoriy)</span></div><div class="sub">Bo'lmasa, hammasi asosiy guruhga keladi.</div>
+    {% set topics_ready = setup.telegram_group and topics_open|length >= topics|length %}
+    <div class="todo {{ 'done' if topics_ready }}" style="align-items:flex-start"><span class="todo-mark">{% if topics_ready %}{{ icon('check') }}{% else %}3{% endif %}</span><div class="b">
+      <div class="strong">Topiclarni oching</div><div class="sub">{% if topics_ready %}Har xabar guruhdagi o'z topigiga tushadi. Topicni o'chirib yuborsangiz, agent uni qayta ochadi.{% else %}Telegram'da guruh sozlamalaridan <b>Topics</b> (Mavzular) ni yoqing, botni admin qilib, <b>Manage topics</b> huquqini bering. Keyin tugmani bosing. Topiclar ochilguncha xabarlar guruhning umumiy oqimiga keladi.{% endif %}</div>
+      <dl class="topic-list">{% for key, (name, color, about) in topics.items() %}<div><dt>{{ name }}</dt><dd>{{ about }}</dd></div>{% endfor %}</dl>
+      {% if topics_problem and not topics_ready %}<div class="alert err" role="alert" style="margin:12px 0 0">{{ icon('alert') }}<div>{{ topics_problem }}</div></div>{% endif %}
+      {% if setup.telegram_bot and setup.telegram_group and not topics_ready %}<form method="post" action="/telegram/topiclar" style="margin-top:12px"><button class="btn sm">Topiclarni ochish</button></form>{% endif %}
+    </div></div>
+    <div class="todo" style="align-items:flex-start"><span class="todo-mark">4</span><div class="b"><div class="strong">Har bir profilga alohida guruh <span class="faint" style="font-weight:400">(ixtiyoriy)</span></div><div class="sub">Bo'lmasa, hammasi asosiy guruhga keladi.</div>
       <div class="stack" style="margin-top:10px;gap:8px">{% for a in accounts %}<div class="item-box"><div class="small"><span class="strong">{{ a.name }}</span> {% if a.tg_chat_id %}<span class="badge ok" style="margin-left:6px">alohida guruh</span>{% else %}<span class="faint" style="margin-left:6px">asosiy guruh</span>{% endif %}</div>
       {% if setup.telegram_bot %}<a class="btn sm ghost" href="/telegram/ulash?profil={{ a.id }}" target="_blank" rel="noopener">Alohida guruh ulash</a>{% endif %}</div>{% endfor %}</div></div></div>
   </div>
-  <div class="legend" style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line)">
-    <div class="strong" style="color:var(--ink)">Guruhda nima bo'ladi</div>
-    <div>{{ icon('phone', 'sm') }}<span><b>Lid:</b> «Sotildi» va «Bo'lmadi» tugmalari bilan.</span></div>
-    <div>{{ icon('help', 'sm') }}<span><b>Javobsiz savol:</b> Reply qilib javob berasiz, «Kerak emas» yoki «Keyinroq» ni tanlaysiz.</span></div>
-    <div>{{ icon('hand', 'sm') }}<span><b>Operator kerak:</b> «AI davom etsin» tugmasi bilan.</span></div>
-    <div>{{ icon('shield', 'sm') }}<span><b>Salbiy izoh:</b> «Qayta ochish» tugmasi bilan. Buyruqlar: <code>/holat</code>, <code>/savollar</code>.</span></div>
-  </div>
+  <p class="small muted" style="margin-top:16px">Guruhdagi buyruqlar: <code>/holat</code> oxirgi 24 soat natijasi, <code>/savollar</code> javob kutayotgan savollar.</p>
   {% if setup.telegram_bot and setup.telegram_group %}<form method="post" action="/telegram/namuna" style="margin-top:16px"><button class="btn sm ghost">{{ icon('flask') }}Guruhga namuna xabarlar yuborish</button></form>{% endif %}
   <details style="margin-top:14px"><summary>Kim javob bera oladi</summary>
     <form method="post" action="/ulanishlar" style="margin-top:12px"><div class="field tight"><label for="tg-admins">Javob bera oladigan Telegram user ID'lar <span class="hint">vergul bilan; bo'sh bo'lsa guruhdagi hamma</span></label>
