@@ -171,6 +171,7 @@ class Telegram:
         if markup:
             body["reply_markup"] = markup
         thread = thread or await self._thread(chat, topic)
+        body["chat_id"] = chat = self.resolve(chat)  # topic ochishda guruh ko'chgani ma'lum bo'lishi mumkin
         if thread:
             body["message_thread_id"] = thread
         for _ in range(4):

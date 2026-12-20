@@ -171,5 +171,7 @@ def test_button_finds_group_that_was_already_upgraded():
     t = bot(server)
     seen = []
     t.on_migrate = lambda old, to: seen.append((old, to))
+    t2 = bot(server)  # xabar yuborilganda ham shu: lid yangi guruhning o'z topigiga tushadi
+    assert run(t2.send("lid", topic="lid")) and new.sent == [(TOPICS["lid"][0], "lid")]
     assert run(t.setup_topics()) == "" and seen == [("-100main", "-100999")]
     assert len(t.topics()) == len(TOPICS) and t.resolve() == "-100999"
