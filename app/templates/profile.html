@@ -70,7 +70,7 @@
       {% if setup.telegram_bot %}<a class="btn ghost" href="/telegram/ulash?profil={{ acc.id }}" target="_blank" rel="noopener" title="Bu profil uchun alohida guruh">{{ icon('telegram') }}Ulash</a>{% endif %}</div></div>
     <div class="field tight"><label for="a-ig">Instagram username</label><input id="a-ig" type="text" name="ig_username" value="{{ acc.ig_username or '' }}"></div>
   </div>
-  <div class="sw" style="margin-top:12px"><div><div class="t strong">Profil yoqilgan</div><div class="small muted">O'chirsangiz, yangi xabar va izohlar panelga ham yozilmaydi. Faqat AI jim tursin desangiz, buni yoqiq qoldirib, sozlamalardagi Test rejimini yoqing.</div></div>
+  <div class="sw" style="margin-top:12px"><div><div class="t strong">Profil yoqilgan</div><div class="small muted">O'chirsangiz, yangi xabar va izohlar panelga ham yozilmaydi. Faqat AI jim tursin desangiz, buni yoqiq qoldirib, profil nomi yonidagi AI tugmasini o'chiring.</div></div>
     <label class="toggle"><input type="checkbox" name="active" value="1" {{ 'checked' if acc.active }} aria-label="Profil yoqilgan"><span></span></label></div>
   <details style="margin-top:12px"><summary>Instagram token va ID (qo'lda)</summary>
     <div class="grid g2" style="gap:16px;margin-top:14px">

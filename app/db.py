@@ -215,7 +215,7 @@ CREATE TABLE IF NOT EXISTS control_actions (    -- tasdiq kutayotgan / bajarilga
 PRODUCT_FIELDS = ("name", "category", "price", "price_note", "description", "variants", "in_stock",
                   "keywords", "template", "post_ids", "source", "old_price", "image_url", "source_url", "stream")
 ACCOUNT_FIELDS = ("name", "ig_user_id", "ig_username", "ig_token", "tg_chat_id", "tg_topic", "categories",
-                  "business_text", "settings_yaml", "active")
+                  "business_text", "settings_yaml", "active", "ai_on")
 
 
 def now() -> datetime:
@@ -272,6 +272,7 @@ class DB:
                                     # mijoz bosib kelgan reklama: {"post_id", "title", "at"}
                                     ("conversations", "ad", "TEXT"),
                                     ("gaps", "remind_at", "TEXT"), ("accounts", "tg_topic", "TEXT"),
+                                    ("accounts", "ai_on", "INTEGER DEFAULT 1"),  # paneldagi «AI javob beradi» tugmasi
                                     # mijoz javob kutmoqda (AI javob berishi bilan bo'shaydi) va muvaffaqiyatsiz urinishlar soni
                                     ("conversations", "reply_due", "TEXT"), ("conversations", "reply_tries", "INTEGER DEFAULT 0"),
                                     ("comments", "tries", "INTEGER DEFAULT 0"),

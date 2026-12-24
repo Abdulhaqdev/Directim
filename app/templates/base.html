@@ -28,10 +28,16 @@
   {% set others = attention.items()|rejectattr('0', 'equalto', cur.id)|list %}{% if others %}<span class="dot warn" title="Boshqa profilda ham ish bor"></span>{% endif %}{{ icon('updown', 'sm') }}</button>
 {% else %}<a class="switch" href="/profillar">{{ avatar('+', 0) }}<span class="idn"><b>Profil qo'shish</b><small>Instagram ulanmagan</small></span></a>{% endif %}
 {%- endmacro %}
+{% macro ai_switch(short=false) -%}
+{% if cur %}{% set st, label = ai_state(cur) %}<form method="post" action="/profil/{{ cur.id }}/ai" class="ai-switch {{ 'short' if short }}">
+  <input type="hidden" name="holat" value="{{ 'yoq' if st == 'off' else 'ochir' }}"><input type="hidden" name="qaytish" value="{{ request.url.path|urlencode }}">
+  <button role="switch" aria-checked="{{ 'false' if st == 'off' else 'true' }}" aria-label="{{ cur.name }}: AI javob berishi"{% if not cur.active %} disabled title="Avval profilni yoqing"{% elif st == 'off' %} data-confirm="«{{ cur.name }}» profilida AI hamma mijozga o'zi javob yozadi. Yoqilsinmi?"{% endif %}><span class="lbl">{{ 'AI' if short else label }}</span><span class="knob" aria-hidden="true"></span></button></form>{% endif %}
+{%- endmacro %}
 <body class="{% block body_class %}{% endblock %}">
 <div class="app">
   <aside class="side">
     {{ switcher() }}
+    <div data-live="ai">{{ ai_switch() }}</div>
     <nav class="nav" data-live="nav" aria-label="{{ cur.name if cur else 'Profil' }} bo'limlari">
       {{ nav_item('dialogs', '/dialoglar', 'chat', 'Direct', todo.operator) }}
       {{ nav_item('comments', '/kommentlar', 'comment', 'Kommentlar') }}
@@ -57,7 +63,7 @@
       <nav class="nav" aria-label="Hisob"><a href="/chiqish">{{ icon('out') }}<span class="t">Chiqish</span></a></nav>
     </div>
   </aside>
-  <header class="topbar">{{ switcher() }}</header>
+  <header class="topbar">{{ switcher() }}<div data-live="ai-top">{{ ai_switch(true) }}</div></header>
   <main id="main">
     <div class="flashes" data-live="flash">
     {% if setup.claude_problem %}<div class="alert err" role="alert">{{ icon('alert') }}<div><b>Claude ishlamayapti, mijozlarga javob ketmayapti.</b> {{ setup.claude_problem }}. Tiklangach agent kutayotgan mijozlarga o'zi javob yozadi. <a href="/ulanishlar#claude">Ulanishlar</a></div></div>{% endif %}

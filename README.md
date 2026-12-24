@@ -122,6 +122,8 @@ Instagram va Telegram xabar yuborishi uchun server internetdan https orqali ochi
 - **VPS**: `uvicorn app.main:app --host 0.0.0.0 --port 8000`, oldiga nginx va SSL qo'ying.
 
 ### 6. Ishga tushirish tartibi
+Panelda profil nomi yonidagi **AI tugmasi** shu profilda AI javob berishini darhol yoqadi yoki o'chiradi. O'chiq paytda ham xabarlar yoziladi va raqam qoldirganlar lid bo'ladi.
+
 1. **Test rejimi.** Profil sozlamalarida `test_rejimi.yoqilgan: true` qiling va o'zingizning ikkinchi akkauntingizni ro'yxatga yozing. Shu akkauntdan yozib sinab ko'ring.
 2. **Morechat'ni o'chiring.** Aks holda mijozga ikki tizim birdan javob yozadi.
 3. Test rejimini o'chiring (`false`).

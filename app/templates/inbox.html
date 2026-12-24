@@ -4,6 +4,7 @@
 {% macro title(c) %}{{ c.username or c.name or ('Mijoz ' ~ (c.igsid|string)[-4:]) }}{% endmacro %}
 {% macro link(id) %}/dialog/{{ id|urlencode }}{% if filtr or q %}?filtr={{ filtr|urlencode }}&amp;q={{ q|urlencode }}{% endif %}{% endmacro %}
 {% block body %}
+{% set profile_off = cur and ai_state(cur)[0] in ('off', 'comments') %}
 <div class="inbox">
   <section class="threads" aria-label="Suhbatlar">
     <div class="threads-head">
@@ -24,7 +25,7 @@
         <span class="b"><span class="l1">{{ title(c) }}</span>
           <span class="l2"><span class="ellipsis">{{ {'assistant': 'AI: ', 'operator': 'Siz: '}.get(c.last_role, '') }}{{ c.last_text|qisqa }}</span><span class="when">{{ c.last_at|qachon }}</span></span>
           {% if c.needs_operator %}<span class="tagline danger">{{ icon('hand', 'sm') }}Operator kerak</span>
-          {% elif c.reply_due %}<span class="tagline warn">{{ icon('clock', 'sm') }}AI javobini kutmoqda</span>
+          {% elif c.reply_due and not profile_off %}<span class="tagline warn">{{ icon('clock', 'sm') }}AI javobini kutmoqda</span>
           {% elif c.phone %}<span class="tagline ok num">{{ icon('phone', 'sm') }}{{ c.phone }}</span>{% endif %}</span>
         {% if c.unread %}<span class="unread-dot" title="O'qilmagan"></span>{% endif %}
       </a>
@@ -41,10 +42,10 @@
       <a class="btn quiet icon back-btn" href="/dialoglar{% if filtr %}?filtr={{ filtr }}{% endif %}" aria-label="Suhbatlar ro'yxatiga qaytish">{{ icon('arrow-left') }}</a>
       {{ avatar(title(conv), (title(conv)|string)|rang, 'round') }}
       <div class="grow"><h2 class="ellipsis">{{ title(conv) }}</h2>
-        <div class="state {{ 'ok' if active else 'warn' }}"><span class="dot {{ 'ok' if active else 'warn' }}"></span>{% if active %}AI javob beryapti{% elif not conv.ai_enabled %}AI o'chirilgan{% else %}AI {{ conv.paused_until|gacha }} gacha jim{% endif %}</div></div>
-      <form method="post" action="/dialog/{{ conv.id|urlencode }}/ai" data-live-form>
+        <div class="state {{ 'ok' if active and not profile_off else 'warn' }}"><span class="dot {{ 'ok' if active and not profile_off else 'warn' }}"></span>{% if profile_off %}{{ "Bu profilda AI o'chirilgan" }}{% elif active %}AI javob beryapti{% elif not conv.ai_enabled %}AI o'chirilgan{% else %}AI {{ conv.paused_until|gacha }} gacha jim{% endif %}</div></div>
+      {% if not profile_off %}<form method="post" action="/dialog/{{ conv.id|urlencode }}/ai" data-live-form>
         <input type="hidden" name="holat" value="{{ 'ochir' if active else 'yoq' }}">
-        <button class="btn sm {{ 'ghost' if active }}">{{ icon('hand' if active else 'bot') }}<span>{{ "AI'ni to'xtatish" if active else "AI'ni yoqish" }}</span></button></form>
+        <button class="btn sm {{ 'ghost' if active }}">{{ icon('hand' if active else 'bot') }}<span>{{ "AI'ni to'xtatish" if active else "AI'ni yoqish" }}</span></button></form>{% endif %}
       <button type="button" class="btn quiet icon info-btn" data-toggle-info aria-expanded="false" aria-controls="mijoz" aria-label="Mijoz haqida">{{ icon('panel') }}</button>
     </header>
 
@@ -73,7 +74,7 @@
     <form method="post" action="/dialog/{{ conv.id|urlencode }}/yuborish" class="composer" data-live-form data-bubble="operator">
       <textarea name="matn" rows="1" required placeholder="{{ ('@' ~ cur.ig_username) if cur.ig_username else cur.name }} nomidan yozing" aria-label="Xabar matni" data-enter-send></textarea>
       <button class="btn icon round" aria-label="Yuborish">{{ icon('send') }}</button></form>
-    <p class="composer-hint">Siz yozsangiz, AI bu suhbatda vaqtincha jim turadi.</p>
+    {% if not profile_off %}<p class="composer-hint">Siz yozsangiz, AI bu suhbatda vaqtincha jim turadi.</p>{% endif %}
     {% else %}
     <div class="composer closed">{{ icon('lock') }}<span class="grow">Mijozning oxirgi Direct xabaridan 24 soatcha o'tgan. Instagram bu yerdan yozishga ruxsat bermaydi.</span>
       {% if conv.username %}<a class="btn sm ghost" href="https://ig.me/m/{{ conv.username }}" target="_blank" rel="noopener">Instagram'da ochish</a>{% endif %}</div>

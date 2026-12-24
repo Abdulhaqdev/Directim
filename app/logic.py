@@ -195,7 +195,26 @@ class Agent:
             except Exception as e:  # noqa: BLE001
                 log.warning("%s: postlarni olishda xato: %s", p.username, e)
 
+    def ai_state(self, account: dict) -> tuple[str, str]:
+        """AI bu profilda aslida kimga javob beryapti: (kalit, paneldagi yozuv)."""
+        profile = self.profiles.get(account["id"])
+        testers = profile.cfg.get("test_rejimi.usernamelar", []) if profile else []
+        testing = bool(profile) and profile.cfg.get("test_rejimi.yoqilgan", False)
+        if not profile or not account.get("ai_on", 1) or (testing and not testers):
+            return "off", "AI jim turibdi"
+        if testing:
+            return "test", "AI faqat test akkauntlarga"
+        if not profile.cfg.get("direct.yoqilgan", True):
+            return "comments", "AI faqat kommentlarga"
+        return "on", "AI javob beryapti"
+
+    def _answers(self, profile: Profile, conv: dict) -> bool:
+        """Shu suhbatga Direct'da AI javob berishi mumkinmi."""
+        return bool(profile.cfg.get("direct.yoqilgan", True)) and self._allowed(profile, conv.get("username")) and self.ai_active(conv)
+
     def _allowed(self, profile: Profile, username: str | None) -> bool:
+        if not profile.account.get("ai_on", 1):
+            return False
         if not profile.cfg.get("test_rejimi.yoqilgan", False):
             return True
         allowed = {u.lower().lstrip("@") for u in profile.cfg.get("test_rejimi.usernamelar", []) or []}
@@ -429,21 +448,19 @@ class Agent:
             # Yangi yoki tuzatilgan raqam
             self.db.update_conv(conv["id"], phone=phone)
 
-        if not profile.cfg.get("direct.yoqilgan", True) or not self._allowed(profile, conv.get("username")):
-            await self._silent_lead(profile, conv["id"], text)
-            return
-        if self.ai_active(conv):
+        if self._answers(profile, conv):
             self._schedule_reply(conv["id"])
-        else:  # operator gaplashyapti yoki dialogda AI o'chirilgan
+        else:
             await self._silent_lead(profile, conv["id"], text)
 
     async def _lead_if_silent(self, profile: Profile, conv_id: str) -> None:
         """AI javobini kutib turgan raqam, AI jim bo'lib qolsa, yo'qolmasin. Javob hozir yozilayotgan bo'lsa — _run_reply o'zi tekshiradi."""
-        if conv_id not in self._running and not self.ai_active(self.db.get_conv(conv_id)):
+        if conv_id not in self._running and not self._answers(profile, self.db.get_conv(conv_id)):
+            self.db.update_conv(conv_id, reply_due=None, reply_tries=0)
             await self._silent_lead(profile, conv_id)
 
     async def _silent_lead(self, profile: Profile, conv_id: str, text: str = "") -> None:
-        """AI javob bermayotganda ham (test rejimi, operator gaplashyapti, chegara tugagan) raqam qoldirgan mijoz lid bo'ladi."""
+        """AI javob bermayotganda ham (AI o'chirilgan, test rejimi, operator gaplashyapti, chegara tugagan) raqam qoldirgan mijoz lid bo'ladi."""
         conv = self.db.get_conv(conv_id)
         phone = extract_phone(text) or (None if conv.get("lead_sent") else conv.get("phone"))
         if not phone:
@@ -612,8 +629,7 @@ class Agent:
                 continue
             conv = self.db.get_conv(conv_id)
             profile = self.profiles.get(conv["account_id"]) if conv else None
-            wanted = (conv and conv.get("reply_due") and profile and self.ai_active(conv) and self.dm_window_open(conv_id)
-                      and profile.cfg.get("direct.yoqilgan", True) and self._allowed(profile, conv.get("username")))
+            wanted = conv and conv.get("reply_due") and profile and self._answers(profile, conv) and self.dm_window_open(conv_id)
             if not wanted:
                 lock.release()
                 self.db.update_conv(conv_id, reply_due=None, reply_tries=0)
@@ -716,7 +732,7 @@ class Agent:
         profile = self.profiles.get(conv["account_id"]) if conv else None
         if not conv or not profile or self.ai is None or not conv.get("ai_enabled"):
             return None
-        if not force and not self.ai_active(conv):
+        if not force and not self._answers(profile, conv):
             return None
 
         max_replies = int(profile.cfg.get("agent.max_javoblar", 10))

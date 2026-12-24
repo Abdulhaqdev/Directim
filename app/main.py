@@ -152,6 +152,7 @@ def apply_runtime_config() -> None:
     tg.bot_token = env.telegram_bot_token
     tg.default_chat_id = env.telegram_chat_id
     tgfmt.PANEL_URL = env.public_url
+templates.env.globals["ai_state"] = agent.ai_state
 templates.env.filters.update(vaqt=view.local_time, qachon=view.ago, gacha=view.until, rang=view.color, qisqa=view.preview, toifa=view.category)
 
 
@@ -453,6 +454,7 @@ def render(request: Request, name: str, cur: dict | None = None, **ctx):
     """cur — sahifa qaysi profilga tegishli. Suhbatlar faqat shu profilniki bo'ladi va tanlov eslab qolinadi."""
     cur = cur or current_profile(request)
     resp = templates.TemplateResponse(request, name, {
+        "ok": request.query_params.get("ok", ""), "xato": request.query_params.get("xato", ""),  # back() yozuvi har sahifada chiqadi
         "page": name, "accounts": db.list_accounts(), "setup": setup_status(), "cur": cur, "attention": db.attention(), **ctx})
     if cur and request.cookies.get(PROFILE_COOKIE) != str(cur["id"]):
         resp.set_cookie(PROFILE_COOKIE, str(cur["id"]), httponly=True, samesite="lax", max_age=60 * 60 * 24 * 365, secure=_is_https(request))
@@ -1000,6 +1002,26 @@ async def profile_settings_save(acc_id: int, request: Request, _: str = Depends(
     db.update_account(acc_id, settings_yaml=yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000))
     agent.reload()
     return back(f"/profil/{acc_id}#sozlamalar", ok="Sozlamalar saqlandi")
+
+
+@app.post("/profil/{acc_id}/ai")
+async def profile_ai(acc_id: int, holat: str = Form(...), qaytish: str = Form("/"), _: str = Depends(admin)):
+    """AI javob berishini shu profil uchun yoqadi yoki o'chiradi. Yoqilganda test rejimi ham o'chadi: aks holda AI jim qolaveradi."""
+    acc = db.get_account(acc_id)
+    if not acc:
+        raise HTTPException(404)
+    on, fields = holat == "yoq", {}
+    if on:
+        data = validate_yaml_dict(acc.get("settings_yaml") or default_settings_yaml())
+        if (data.get("test_rejimi") or {}).get("yoqilgan"):
+            _set_path(data, "test_rejimi.yoqilgan", False)
+            fields["settings_yaml"] = yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000)
+    db.update_account(acc_id, ai_on=int(on), **fields)
+    agent.reload()
+    db.log("tizim", f"AI javob berishi {'yoqildi' if on else 'o‘chirildi'} (panel)", acc_id)
+    text = (f"{acc['name']}: AI yoqildi. Endi yozgan mijozlarga o'zi javob beradi." if on else
+            f"{acc['name']}: AI jim turadi. Xabarlar yozilib boradi, raqam qoldirganlar Telegram'ga lid bo'lib keladi.")
+    return back(_inner_path(qaytish), ok=text)
 
 
 @app.post("/profil/{acc_id}/tarix")

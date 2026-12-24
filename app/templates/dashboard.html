@@ -46,7 +46,7 @@
     <div class="who">{{ avatar(a.name, a.id) }}
       <div class="grow"><a class="strong ellipsis" style="display:block" href="/profil/{{ a.id }}">{{ a.name }}</a>
         <div class="small muted ellipsis">{% if linked %}@{{ a.ig_username }}{% else %}Instagram ulanmagan{% endif %}</div></div>
-      {% if not a.active %}<span class="badge">o'chiq</span>{% elif linked %}<span class="badge ok"><span class="dot ok"></span>ishlayapti</span>{% else %}<span class="badge warn">ulash kerak</span>{% endif %}</div>
+      {% if not a.active %}<span class="badge">o'chiq</span>{% elif linked %}{% set st, label = ai_state(a) %}<span class="badge {{ 'ok' if st == 'on' else 'warn' }}"><span class="dot {{ 'ok' if st == 'on' else 'warn' }}"></span>{{ label }}</span>{% else %}<span class="badge warn">ulash kerak</span>{% endif %}</div>
     <div class="counts"><div><b>{{ s.lidlar }}</b>lid</div><div><b>{{ s.dialoglar }}</b>dialog</div><div><b>{{ s.products }}</b>mahsulot</div></div>
     <div class="acts">
       {% if not linked %}<a class="btn sm" href="/instagram/ulash?profil={{ a.id }}">{{ icon('insta') }}Ulash</a>{% endif %}

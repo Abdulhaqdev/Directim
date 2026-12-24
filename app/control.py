@@ -358,7 +358,7 @@ class ControlAgent:
             out.append({"profil_id": a["id"], "nom": a["name"], "instagram": a.get("ig_username"), "faol": bool(a.get("active")),
                         "instagram_ulangan": bool(a.get("ig_user_id") and a.get("ig_token")), "mahsulotlar_soni": len(self.db.products_of(a)),
                         "direct": (cfg.get("direct") or {}).get("yoqilgan"), "komment": (cfg.get("komment") or {}).get("yoqilgan"),
-                        "test_rejimi": (cfg.get("test_rejimi") or {}).get("yoqilgan")})
+                        "ai_holati": self.agent.ai_state(a)[1], "test_rejimi": (cfg.get("test_rejimi") or {}).get("yoqilgan")})
         return out
 
     def _t_profil_korsatmasi(self, profil_id: int) -> dict:
