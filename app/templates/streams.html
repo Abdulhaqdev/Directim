@@ -3,7 +3,7 @@
 {% block body %}
 <a class="back" href="/mahsulotlar">{{ icon('arrow-left', 'sm') }}Mahsulotlar</a>
 <header class="page-head"><div><h1>Shoxmarket oqimlari</h1><p class="num">{{ ready }} ta mahsulot yuborishga tayyor. Bu oqimlar hamma profil uchun umumiy. Profil sahifasida mahsulotga alohida oqim yozilsa, o'sha profilning lidi unga ketadi.</p></div></header>
-{% if not has_key %}<div class="alert info">{{ icon('info') }}<div>API kalit kiritilmaguncha Telegram'da Shoxmarket tugmasi chiqmaydi. <a class="strong" href="/ulanishlar#shoxmarket">Kalitni kiritish</a></div></div>{% endif %}
+{% if not has_key %}<div class="alert info">{{ icon('info') }}<div>Lid Shoxmarket'ga avtomatik ketmaydi: kontaktni CPA saytga admin o'zi kiritadi. Raqam kiritilgan mahsulotning havolasi Telegram'dagi lid xabarida chiqadi.</div></div>{% endif %}
 {% if rows %}
 <form method="post" action="/oqimlar" data-guard>
 <section class="card flush" aria-label="Mahsulotlar va oqimlar">

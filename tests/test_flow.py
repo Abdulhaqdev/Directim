@@ -223,7 +223,7 @@ def test_lead_goes_to_profile_group(setup):
 
     run(scenario())
     chat, text, _ = tg.sent[0]
-    assert chat == "-100kids" and "LEAD" in text and "Bolalar" in text and "+998901234567" in text
+    assert chat == "-100kids" and "Mahsulot: Boks grusha" in text and "+998901234567" in text
     assert "Raqamingiz qabul qilindi" in setup["ig_kids"].dms[-1][1]
     assert len(setup["db"].list_leads()) == 1
 
@@ -505,7 +505,7 @@ def test_ig_send_failure_still_sends_lead_and_alerts(setup):
 
     run(scenario())
     texts = tg.texts()
-    assert any("LEAD" in t for t in texts)
+    assert any("Telefon:" in t for t in texts)
     assert any("token ishlamayapti" in t for t in texts)
 
 
@@ -581,8 +581,8 @@ def test_lead_update_only_when_new_info(setup):
 
     run(scenario())
     texts = tg.texts()
-    assert sum("LEAD" in t for t in texts) == 1
-    assert sum("LID YANGILANDI" in t for t in texts) == 1
+    assert sum("Telefon:" in t for t in texts) == 1
+    assert not getattr(tg, "edits", [])  # viloyat xabarda ko'rsatilmaydi, ortiqcha tahrir ham yo'q
 
 
 def test_token_refresh(setup):
@@ -751,7 +751,7 @@ def test_new_message_during_reply_is_not_cancelled(setup):
     run(scenario())
     texts = [t for _, t in ig.dms]
     assert sum("Raqamingiz qabul qilindi" in t for t in texts) == 1
-    assert len(texts) == 2 and sum("LEAD" in t for t in tg.texts()) == 1
+    assert len(texts) == 2 and sum("Telefon:" in t for t in tg.texts()) == 1
 
 
 def test_network_error_keeps_lead(setup):
@@ -773,7 +773,7 @@ def test_network_error_keeps_lead(setup):
         await a.flush()
 
     run(scenario())
-    assert any("LEAD" in t for t in tg.texts())
+    assert any("Telefon:" in t for t in tg.texts())
     assert any("Instagram xatosi" in t for t in tg.texts())
 
 
@@ -789,7 +789,7 @@ def test_returning_customer_new_lead_and_corrected_phone(setup):
         ai.dm_queue.append(dm("Yangiladik"))
         await a.handle_webhook(msg_event(BOOKS_IG, "rc", "kechirasiz, raqamim 91 222 33 44", "m2"))
         await a.flush()
-        assert any("LID YANGILANDI" in t and "+998912223344" in t for t in tg.texts())
+        assert "+998912223344" in tg.edits[-1][2]  # xabarning o'zi yangilandi
         # 3 kun o'tdi, yana yozdi
         db._exec("UPDATE messages SET created_at=? WHERE conv_id=?", (iso(now() - timedelta(days=3)), key))
         ai.dm_queue.append(dm("Xush kelibsiz! Shu raqamga bog'lanaylikmi?"))
@@ -801,7 +801,7 @@ def test_returning_customer_new_lead_and_corrected_phone(setup):
         await a.flush()
 
     run(scenario())
-    assert sum("LEAD" in t for t in tg.texts()) == 2
+    assert sum("Telefon:" in t for t in tg.texts()) == 2
     assert len(db.list_leads()) == 2
 
 
@@ -810,7 +810,7 @@ def test_phone_in_neutral_comment_creates_lead(setup):
     a, ai, tg = setup["agent"], setup["ai"], setup["tg"]
     ai.comment_queue.append(cm("NEYTRAL"))
     run(a.handle_webhook(comment_event(BOOKS_IG, "kp", "up", "x", "+998 90 123 45 67")))
-    assert any("LEAD" in t for t in tg.texts())
+    assert any("Telefon:" in t for t in tg.texts())
 
 
 def test_known_answer_delivered_and_ignored_question_reopened(setup):
@@ -1120,22 +1120,19 @@ def _cb(data, msg_id=1001, chat="-100main", user=5):
                                "message": {"message_id": msg_id, "chat": {"id": chat}, "text": "eski matn"}}}
 
 
-def test_lead_buttons_sold_and_stats(setup):
+def test_old_lead_buttons_and_stats(setup):
     a, ai, tg, db = setup["agent"], setup["ai"], setup["tg"], setup["db"]
 
     async def scenario():
-        ai.dm_queue.append(dm("Rahmat!", interest="Saodat asri", temperature="issiq", lead_reason="aniq xarid-niyati · raqam berdi"))
+        ai.dm_queue.append(dm("Rahmat!", interest="Saodat asri"))
         await a.handle_webhook(msg_event(BOOKS_IG, "s1", "olaman, 90 123 45 67", "m1"))
         await a.flush()
         lead = db.list_leads()[0]
-        assert tg.buttons[0] == [[("💰 Sotildi", f"lead:sold:{lead['id']}"), ("🚫 Bo'lmadi", f"lead:lost:{lead['id']}")]]
-        assert "🔥 TEZKOR" in tg.sent[0][1] and "aniq xarid-niyati" in tg.sent[0][1]
         assert lead["tg_message_id"] == 1001
         await a.handle_telegram_update(_cb(f"lead:sold:{lead['id']}"), admin_ids=set())
 
     run(scenario())
     assert db.list_leads()[0]["status"] == "sotildi" and db.list_leads()[0]["closed_by"] == "Ali"
-    assert "💰 Sotildi — Ali" in tg.edits[-1][2] and tg.toasts[-1] == "Belgilandi ✓"
     st = db.lead_stats()
     assert st["sotildi"] == 1 and st["konversiya"] == 100
 

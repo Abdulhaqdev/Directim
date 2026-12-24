@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import market as mk, media, telegram as tgfmt
+from . import leadcard, media, telegram as tgfmt
 from .ai import AI, CommentResult, DMResult, build_knowledge, comment_rules, dm_rules, followup_rules
 from .db import DB, MEDIA_TRIES, conv_key, iso, now, parse_iso
 from .instagram import IGError, split_text
@@ -52,6 +52,8 @@ def extract_phone(text: str | None) -> str | None:
 DM_WINDOW = timedelta(hours=23)       # Instagram: mijozning oxirgi xabaridan 24 soat ichida yozish mumkin
 SESSION_GAP = timedelta(hours=24)     # shundan ko'p jim tursa — yangi suhbat (hisoblagichlar nolga)
 ALERT_COOLDOWN = timedelta(hours=1)
+CARD_LIVE = timedelta(days=3)          # shuncha vaqt jim turgan suhbatning lid xabari endi yangilanmaydi
+POST_CLUE = timedelta(days=3)          # mahsulotni shu muddat ichidagi reklama, post va xabarlardan qidiramiz
 REPLY_GRACE = timedelta(minutes=1)    # shundan ko'p javobsiz qolgan xabarni fon vazifasi qayta ko'radi
 COMMENT_RETRY = timedelta(hours=24)   # AI ishlamaganda kelgan komment shu muddat ichida qayta ishlanadi
 OUTBOX_TTL = timedelta(hours=48)      # Telegram shuncha vaqt ulanmasa, eski «operator kerak» xabari endi yuborilmaydi
@@ -109,6 +111,15 @@ def _card_text(att: dict) -> str:
     return " · ".join(str(x).strip() for x in parts if x and str(x).strip())[:300]
 
 
+def _clicked_ad(referral: dict | None) -> dict | None:
+    """Mijoz reklamani bosib yozgan bo'lsa — reklama posti va sarlavhasi (Instagram ref'ni birinchi xabarga qo'shib beradi)."""
+    if not referral or referral.get("source") != "ADS":
+        return None
+    context = referral.get("ads_context_data") or {}
+    log.info("Reklamadan kelgan mijoz: reklama %s, post %s", referral.get("ad_id"), context.get("post_id"))
+    return {"post_id": str(context.get("post_id") or "") or None, "title": str(context.get("ad_title") or "")[:300], "at": iso()}
+
+
 def _is_system_card(message: dict) -> bool:
     """Matnsiz, faqat ichi bo'sh karta(lar)dan iborat xabar."""
     atts = message.get("attachments") or []
@@ -131,7 +142,6 @@ class Agent:
         self.media_dir: Path | None = None  # rasmlar papkasi (main.py beradi); bo'sh bo'lsa rasm saqlanmaydi
         self._media_busy: set[int] = set()
         self.spend = None                     # Claude sarfi hisobi (main.py beradi)
-        self.market: mk.Market | None = None  # Shoxmarket (main.py beradi)
         self._inflight_comments: set[str] = set()
         self._alerts: dict[str, object] = {}
         self._running: set[str] = set()       # javob hozir yozilayotgan dialoglar
@@ -140,6 +150,9 @@ class Agent:
         # Yuborilgan matnlar (echo'ni mid bo'yicha topib bo'lmasa: Facebook login'da yuborish va echo mid'lari har xil)
         self._sent_texts: dict[str, list[tuple[float, str]]] = {}
         self._delivered: set[tuple[int, str]] = set()
+        self._sending_leads: set[int] = set()          # Telegram'ga hozir ketayotgan lidlar (qayta yuborilmasin)
+        self._card_locks: dict[int, asyncio.Lock] = {}  # bitta lid xabarini ikki joydan birdan tahrirlamaslik uchun
+        self._product_tried: dict[int, int] = {}        # lid → mahsuloti qaysi xabargacha qidirilgan
         self._tasks: set[asyncio.Task] = set()
         self._ai_fails = 0
         self._ai_retry_at: datetime | None = None   # AI ishlamayapti: shu paytgacha fon vazifalari so'rov yubormaydi
@@ -406,9 +419,12 @@ class Agent:
         if images:
             self._pending_images.setdefault(conv["id"], []).extend(u for u in images if u)
 
+        if ad := _clicked_ad(message.get("referral") or event.get("referral")):
+            self.db.update_conv(conv["id"], ad=json.dumps(ad, ensure_ascii=False))
+
         phone = extract_phone(message.get("text"))
         if phone and phone != conv.get("phone"):
-            # Yangi yoki tuzatilgan raqam (lid yuborilgan bo'lsa — keyingi javobda "Lid yangilandi")
+            # Yangi yoki tuzatilgan raqam
             self.db.update_conv(conv["id"], phone=phone)
 
         if not profile.cfg.get("direct.yoqilgan", True) or not self._allowed(profile, conv.get("username")):
@@ -416,12 +432,20 @@ class Agent:
             return
         if self.ai_active(conv):
             self._schedule_reply(conv["id"])
+        elif conv.get("lead_sent"):
+            await self._silent_lead(profile, conv["id"], text)  # operator gaplashyapti: raqam tuzatilsa lid xabarida ham o'zgarsin
 
     async def _silent_lead(self, profile: Profile, conv_id: str, text: str) -> None:
         """AI javob bermaydigan rejimda ham (Direct o'chiq yoki test rejimi) raqam qoldirgan mijoz lid bo'ladi."""
         conv = self.db.get_conv(conv_id)
         phone = extract_phone(text)
-        if not phone or conv.get("lead_sent"):
+        if not phone:
+            return
+        if conv.get("lead_sent"):
+            old = conv.get("lead_data") or {}
+            if phone != old.get("phone"):
+                self.db.update_conv(conv_id, lead_data={**old, "phone": phone})
+                await self._update_lead(profile, conv, {**old, "phone": phone}, "dm")
             return
         lead = {**(conv.get("lead_data") or {}), "phone": phone, "temperature": "issiq", "lead_reason": "raqam qoldirdi",
                 "summary": "AI jim turganda yozdi, javob berilmagan. Suhbatni panelda o'qing."}
@@ -723,15 +747,11 @@ class Agent:
         last_user = next((m["text"] for m in reversed(self.db.history(conv_id, 10)) if m["role"] == "user"), "")
         phone = conv.get("phone") or extract_phone(last_user) or extract_phone(result.phone)
         new_phone = bool(phone) and not conv.get("lead_sent")
-        phone_changed = bool(phone) and bool(conv.get("lead_sent")) and phone != (conv.get("lead_data") or {}).get("phone")
 
         lead = dict(conv.get("lead_data") or {})
-        newly_filled = False
         for key in ("name", "interest", "for_whom", "region", "product_id"):
             value = getattr(result, key)
             if value and value != lead.get(key):
-                if not lead.get(key) and key in ("for_whom", "region"):
-                    newly_filled = True
                 lead[key] = value
         lead["summary"] = result.summary
 
@@ -746,31 +766,35 @@ class Agent:
         if phone:
             updates["phone"] = phone
         fresh = {**conv, **updates}
-        # Lid — Direct javobidan OLDIN: Instagram xato bersa ham raqam yo'qolmaydi
-        if new_phone:
+        lead_id = None
+        if phone:
             lead["phone"] = phone
+        if new_phone:
             lead["temperature"] = result.temperature
             lead["lead_reason"] = result.lead_reason
-            msg_id = await self.send_lead(profile, fresh, lead, source)
-            self.db.log("lid", f"{conv.get('username') or conv['igsid']}: {phone}" + ("" if msg_id else " (Telegram'ga ketmadi, qayta urinadi)"),
-                        profile.id)
+            # Lid Direct javobidan OLDIN bazaga yoziladi: Instagram xato bersa yoki server o'chib qolsa ham raqam yo'qolmaydi.
+            # Telegram'ga javobdan keyin ketadi, shunda holati birdaniga to'g'ri chiqadi.
+            lead_id = self._add_lead(profile, fresh, lead, source)
             updates["lead_sent"] = 1
-        elif phone_changed or (conv.get("lead_sent") and newly_filled):
-            lead["phone"] = phone
-            await self.tg.send(tgfmt.lead_message(profile.account, fresh, lead, source, update=True), profile.tg_chat, topic=self.topic(profile.account, "lid"))
         self.db.update_conv(conv_id, **updates)
-        if conv.get("lead_sent") and lead != (conv.get("lead_data") or {}):
-            await self._refresh_lead(profile, fresh, lead)
 
-        if reply_text:
-            try:
-                mids = await self.send_dm(profile, conv["igsid"], reply_text)
-            except IGError as e:
-                await self._ig_failed(profile, e, "Direct javob")
-                mids = None
-            if mids is not None:
-                self.db.add_message(conv_id, "assistant", reply_text, source, mids[0] if mids else None)
-                self.db.update_conv(conv_id, ai_replies=conv.get("ai_replies", 0) + 1)
+        try:
+            if reply_text:
+                try:
+                    mids = await self.send_dm(profile, conv["igsid"], reply_text)
+                except IGError as e:
+                    await self._ig_failed(profile, e, "Direct javob")
+                    mids = None
+                if mids is not None:
+                    self.db.add_message(conv_id, "assistant", reply_text, source, mids[0] if mids else None)
+                    self.db.update_conv(conv_id, ai_replies=conv.get("ai_replies", 0) + 1)
+        finally:
+            if lead_id:
+                msg_id = await self._deliver_lead(lead_id)
+                self.db.log("lid", f"{conv.get('username') or conv['igsid']}: {phone}" + ("" if msg_id else " (Telegram'ga ketmadi, qayta urinadi)"),
+                            profile.id)
+            elif conv.get("lead_sent") and lead != (conv.get("lead_data") or {}):
+                await self._update_lead(profile, fresh, lead, source)
 
         if result.unknown_question:
             await self.ask_owner(profile, result.unknown_question, result.product_id, fresh)
@@ -829,83 +853,168 @@ class Agent:
             # Guruh ID'si yuborilgandan KEYIN olinadi: shu yuborishda supergroup'ga ko'chgan bo'lishi mumkin
             self.db.set_gap_tg(gap["id"], self._chat(profile), msg_id)
 
+    # --- Lid xabari (guruhda bitta xabar, holati o'zida yangilanib turadi) ---
     async def send_lead(self, profile: Profile, conv: dict, lead: dict, source: str) -> int | None:
-        """Lidni bazaga yozadi va Telegram'ga «Sotildi / Bo'lmadi» tugmalari bilan yuboradi."""
+        return await self._deliver_lead(self._add_lead(profile, conv, lead, source))
+
+    def _add_lead(self, profile: Profile, conv: dict, lead: dict, source: str) -> int:
+        """Lidni bazaga yozadi. Shundan keyin _deliver_lead chaqirilishi shart: ungacha fon vazifasi bu lidga tegmaydi."""
         lead_id = self.db.add_lead(profile.id, conv["id"], lead.get("phone") or conv.get("phone"), lead, source, tg_sent=False)
-        text, buttons = self._lead_card(self.db.get_lead(lead_id), profile.account, conv)
-        msg_id = await self.tg.send(text, profile.tg_chat, buttons=buttons, topic=self.topic(profile.account, "lid"))
-        if msg_id:
-            self.db.mark_lead_sent(lead_id, self._chat(profile), msg_id)
-        return msg_id
+        self._sending_leads.add(lead_id)
+        return lead_id
 
-    async def _refresh_lead(self, profile: Profile, conv: dict, data: dict) -> None:
-        """Lid yuborilgach raqam yoki mahsulot aniqlashsa, guruhdagi kartani ham yangilaydi (Shoxmarket'ga to'g'risi ketsin)."""
-        before = self.db.last_lead(conv["id"])
+    async def _deliver_lead(self, lead_id: int) -> int | None:
+        self._sending_leads.add(lead_id)
+        try:
+            lead = self.db.get_lead(lead_id)
+            account, conv = self._lead_owner(lead)
+            profile = self.profiles.get(lead["account_id"])
+            if not conv.get("name") and conv.get("igsid") and profile:  # kommentdan kelgan mijozning ismi hali so'ralmagan
+                info = await profile.ig.get_user(conv["igsid"])
+                conv = self.db.ensure_conv(profile.id, conv["igsid"], info.get("username"), info.get("name"))
+            await self._fill_product(lead, account, conv)
+            text, buttons, _ = self._lead_card(lead, conv)
+            chat = account.get("tg_chat_id") or None
+            msg_id = await self.tg.send(text, chat, buttons=buttons, topic=self.topic(account, "lid"))
+            if msg_id:  # guruh ID'si yuborilgandan KEYIN olinadi: shu yuborishda supergroup'ga ko'chgan bo'lishi mumkin
+                self.db.mark_lead_sent(lead_id, self.tg.resolve(chat), msg_id, text)
+            return msg_id
+        finally:
+            self._sending_leads.discard(lead_id)
+
+    def _lead_owner(self, lead: dict) -> tuple[dict, dict]:
+        return (self.db.get_account(lead["account_id"]) or {},
+                self.db.get_conv(lead["conv_id"]) or {"id": lead["conv_id"], "phone": lead["phone"]})
+
+    async def _update_lead(self, profile: Profile, conv: dict, data: dict, source: str) -> None:
+        """Lid yuborilgach raqam, ism yoki mahsulot aniqlashsa guruhdagi xabarning o'zi yangilanadi."""
+        last = self.db.last_lead(conv["id"])
+        if last and last["cpa_at"] and data.get("phone") and data["phone"] != last["cpa_phone"]:
+            # CPA saytga eski raqam kiritib bo'lingan: yangi raqam alohida lid bo'lib, o'z tugmasi bilan keladi
+            await self.send_lead(profile, conv, data, source)
+            return
         lead = self.db.update_last_lead(conv["id"], conv.get("phone"), data)
-        if lead and lead != before and lead.get("tg_message_id"):
-            text, buttons = self._lead_card(lead, profile.account, conv)
-            await self.tg.edit(lead["tg_chat_id"], lead["tg_message_id"], text, buttons=buttons)
+        if lead:
+            await self._show_lead(lead["id"])
 
-    def _lead_product(self, lead: dict) -> dict | None:
-        return self.db.get_product(lead["data"].get("product_id"), lead["account_id"])
+    async def _fill_product(self, lead: dict, account: dict, conv: dict) -> None:
+        """Lidning mahsuloti: avval mijoz bosgan reklama yoki post, bo'lmasa suhbat. Topilgani lidga yoziladi va keyin almashmaydi.
+        Topilmasa, mijoz yana biror narsa yozgandan keyin qayta qidiriladi."""
+        data, seen = lead["data"], self.db.max_message_id(lead["conv_id"])
+        if data.get("product_found") or self._product_tried.get(lead["id"]) == seen:
+            return
+        self._product_tried[lead["id"]] = seen
+        product = await self._lead_product(data, account, conv)
+        if product:
+            data.update(product_id=product["id"], interest=product["name"], product_found=1)
+            self.db.set_lead_data(lead["id"], {**self.db.get_lead(lead["id"])["data"], **data})
+            self._product_tried.pop(lead["id"], None)
 
-    def _lead_card(self, lead: dict, account: dict, conv: dict, chosen: dict | None = None) -> tuple[str, tgfmt.Buttons | None]:
-        """Telegram'dagi lid kartasi: matni, natijalari va tugmalari. chosen — operator ro'yxatdan tanlagan mahsulot."""
-        text = tgfmt.lead_message(account, conv, lead["data"], lead["source"])
-        closed = lead.get("status") in ("sotildi", "bolmadi")
-        buttons = [] if closed else tgfmt.lead_buttons(lead["id"])
-        notes = []
-        if self.market and self.market.enabled and lead.get("status") != "bolmadi":
-            orders = self.db.market_orders(lead["id"])
-            done = {o["product_id"] for o in orders if o["status"] in ("yuborildi", "noaniq") and o["phone"] == lead["phone"]}
-            product = chosen or self._lead_product(lead)
-            if product and product["id"] in done:
-                product = None
-            reason = mk.problem(product) if product else None
-            notes = tgfmt.market_lines(orders, reason or "")
-            if not (closed and done):
-                buttons = buttons + tgfmt.market_buttons(lead["id"], None if reason else product, orders)
-        if closed:
-            who = tgfmt.esc(lead.get("closed_by") or "")
-            notes.append(f"💰 Sotildi — {who}" if lead["status"] == "sotildi" else f"🚫 Bo'lmadi — {who}")
-        return (tgfmt.stamp(text, "\n".join(notes)) if notes else text), (buttons or None)
+    async def _lead_product(self, data: dict, account: dict, conv: dict) -> dict | None:
+        products = self.db.products_of(account) if account else []
+        since, profile = iso(now() - POST_CLUE), self.profiles.get(account.get("id"))
+        clues = self.db.seen_posts(conv, since)
+        ad = json.loads(conv.get("ad") or "{}")
+        if ad.get("at", "") >= since:
+            clues = sorted([ad, *clues], key=lambda c: c["at"], reverse=True)
+        for clue in clues:
+            linked = self.db.products_for_post(clue["post_id"]) if clue.get("post_id") else []
+            if linked:
+                return next((p for p in linked if p["id"] == data.get("product_id")), linked[0])
+            caption = clue.get("title")
+            if not caption and clue.get("post_id") and profile:
+                caption = (await profile.ig.get_media(clue["post_id"])).get("caption")
+            # Mahsulot nomi post matnining boshida turadi; oxirida boshqa mahsulotlar ham sanalishi mumkin
+            if found := leadcard.find_product((caption or "")[:150], products):
+                return found
+        if product := self.db.get_product(data.get("product_id")) or leadcard.find_product(data.get("interest"), products):
+            return product
+        texts = [m["text"] for m in self.db.history(conv["id"]) if m["role"] == "user" and m["created_at"] >= since]
+        return next((p for t in reversed(texts) if (p := leadcard.find_product(t, products))), None)
 
-    async def _market_callback(self, parts: list[str], who: str, chat_id: str, message_id: int | None) -> str:
-        """Shoxmarket tugmalari: mk:<amal>:<lid>[:<mahsulot yoki sahifa>]. Ekranda qisqa ko'rinadigan javobni qaytaradi."""
-        action, lead = parts[1], self.db.get_lead(int(parts[2]))
-        if not lead or not self.market:
+    def _lead_card(self, lead: dict, conv: dict) -> tuple[str, tgfmt.Buttons | None, leadcard.Talk]:
+        """Lid xabarining hozirgi matni, tugmasi va suhbat holati."""
+        history = self.db.history(lead["conv_id"])
+        talk = leadcard.talk_state(history, self.db.has_open_question(lead["conv_id"]))
+        sent = bool(lead["cpa_at"])
+        product, url = self._product_line(lead["data"])
+        text = tgfmt.lead_message(lead["conv_id"], lead["phone"], self._lead_name(lead, conv, history), product, url, talk.status,
+                                  duplicate=self.db.cpa_duplicate(lead), cpa_sent=sent)
+        return text, None if sent else tgfmt.lead_buttons(lead["id"]), talk
+
+    def _product_line(self, data: dict) -> tuple[str | None, str | None]:
+        product = self.db.get_product(data.get("product_id"))
+        if product:
+            return product["name"], product.get("source_url")
+        interest = str(data.get("interest") or "").strip()
+        return (None if interest.lower().startswith("aniqlan") else interest or None), None  # AI ba'zan «Aniqlanmagan…» deb yozadi
+
+    @staticmethod
+    def _lead_name(lead: dict, conv: dict, history: list[dict]) -> str | None:
+        return lead["data"].get("name") or leadcard.said_name([m["text"] for m in history if m["role"] == "user"]) or conv.get("name")
+
+    def _sample_card(self, lead: dict, name: str) -> str:
+        """Paneldagi sinov suhbati uchun: guruhga qanday xabar ketishini ko'rsatadi."""
+        product, url = self._product_line(lead)
+        return tgfmt.lead_message(None, lead.get("phone"), lead.get("name") or name, product, url, leadcard.CHATBOT)
+
+    async def _show_lead(self, lead_id: int, remind: bool = False) -> bool:
+        """Guruhdagi lid xabarini bazadagi hozirgi holatga keltiradi. False — Telegram qabul qilmadi, keyinroq urinish kerak.
+        Qulf ichida bazadan qayta o'qiladi: holat yangilanayotganda CPA tugmasi bosilsa ham eski matn ustidan yozilmaydi."""
+        async with self._card_locks.setdefault(lead_id, asyncio.Lock()):
+            lead = self.db.get_lead(lead_id)
+            if not lead or not lead["tg_message_id"]:
+                return True
+            account, conv = self._lead_owner(lead)
+            await self._fill_product(lead, account, conv)
+            text, buttons, talk = self._lead_card(lead, conv)
+            chat = self.tg.resolve(lead["tg_chat_id"])
+            if text != lead["card"]:
+                if not await self.tg.edit(chat, lead["tg_message_id"], text, buttons=buttons):
+                    return False
+                self.db.set_lead_card(lead_id, text)
+            if remind and self._needs_reminder(lead, talk):
+                name = self._lead_name(lead, conv, self.db.history(lead["conv_id"]))
+                if not await self.tg.send(tgfmt.lead_reminder(lead["conv_id"], name, talk.asked["text"]), chat,
+                                          reply_to=lead["tg_message_id"], topic=self.topic(account, "lid")):
+                    return False
+                self.db.set_lead_reminded(lead_id, talk.asked["id"])
+            return True
+
+    def _needs_reminder(self, lead: dict, talk: leadcard.Talk) -> bool:
+        """Lid kelgandan keyin mijoz yana yozib, javobsiz qoldi. Har javobsiz qolishda bitta eslatma: keyingisi faqat javobdan so'ng."""
+        if not talk.overdue or lead["first_msg"] is None or talk.asked["id"] <= lead["first_msg"]:
+            return False
+        if lead["reminded_msg"] and (not talk.answered or talk.answered["id"] < lead["reminded_msg"]):
+            return False
+        return self.db.last_lead(lead["conv_id"])["id"] == lead["id"]
+
+    async def refresh_lead_cards(self) -> None:
+        """Fon vazifasi: lid xabarlaridagi holatni yangilaydi va javobsiz qolgan mijozni eslatadi."""
+        down = set()
+        for lead_id in self.db.live_leads(iso(now() - CARD_LIVE)):
+            chat = self.db.get_lead(lead_id)["tg_chat_id"]
+            if chat not in down and not await self._show_lead(lead_id, remind=True):
+                down.add(chat)  # bu guruh hozir qabul qilmayapti — qolganini keyingi safar
+
+    async def _show_pressed(self, lead: dict, chat_id: str, message_id: int | None) -> None:
+        if not lead["tg_message_id"] and message_id:  # juda eski lid: xabari bazada saqlanmagan
+            self.db.mark_lead_sent(lead["id"], chat_id, message_id)
+        await self._show_lead(lead["id"])
+
+    async def _cpa_callback(self, lead_id: int, who: str, chat_id: str, message_id: int | None) -> str:
+        """«CPA saytga yubordim». Ekranda qisqa ko'rinadigan javobni qaytaradi."""
+        lead = self.db.get_lead(lead_id)
+        if not lead:
             return "Lid topilmadi"
-        arg = int(parts[3]) if len(parts) > 3 else 0
-        account = self.db.get_account(lead["account_id"]) or {}
-        conv = self.db.get_conv(lead["conv_id"]) or {"id": lead["conv_id"], "phone": lead["phone"]}
-        product = self.db.get_product(arg, lead["account_id"]) if action in ("send", "force", "set", "out") else None
-        toast, chosen = "", None
-        if action == "pick":
-            items = self.market.sendable(self.db.products_of({**account, "id": lead["account_id"]}))
-            if not items:
-                return "Oqim kiritilgan mahsulot yo'q. Panel → Mahsulotlar → Oqimlar"
-            text, _ = self._lead_card(lead, account, conv)
-            await self.tg.edit(chat_id, message_id, text, buttons=tgfmt.market_list_buttons(lead["id"], items, arg))
-            return ""
-        if action in ("send", "force"):
-            data = lead["data"]
-            name = data.get("name") or conv.get("name") or conv.get("username") or "Mijoz"
-            res = await self.market.send(lead, product, name, lead["phone"], who, force=action == "force")
-            if res.status == "yuborildi":
-                toast = "Shoxmarket'ga yuborildi ✓"
-                self.db.log("lid", f"Shoxmarket: «{product['name']}» yuborildi ({who})", lead["account_id"])
-            else:
-                toast = res.message if res.status != "noaniq" else "Javob kelmadi — Shoxmarket panelida tekshiring"
-                if res.status == "xato":
-                    chosen = self.db.get_product(arg, lead["account_id"])
-        elif action == "set":
-            chosen = product
-        elif action == "out" and product:
-            self.db.update_product(product["id"], in_stock=0)
-            self.db.log("katalog", f"«{product['name']}» tugagan deb belgilandi ({who})", lead["account_id"])
-            toast = "Tugagan deb belgilandi. Qaytarish: panel → Mahsulotlar"
-        text, buttons = self._lead_card(self.db.get_lead(lead["id"]), account, conv, chosen)
-        await self.tg.edit(chat_id, message_id, text, buttons=buttons)
+        if self.db.mark_cpa(lead_id, who):
+            toast = "Belgilandi: CPA saytga yuborildi"
+            self.db.log("lid", f"CPA saytga yuborildi: {lead['phone']} ({who})", lead["account_id"])
+        else:
+            toast = f"Avval belgilangan: {self.db.get_lead(lead_id)['cpa_by']}"
+        await self._show_pressed(lead, chat_id, message_id)
+        for other in self.db.open_leads_with_phone(lead["phone"]):  # shu raqamli boshqa ochiq lidlarda ogohlantirish chiqsin
+            await self._show_lead(other)
         return toast
 
     async def send_due_reminders(self) -> int:
@@ -1080,22 +1189,17 @@ class Agent:
         try:
             if kind == "demo":
                 note, toast = f"✓ Tugma ishlayapti — {who} (bu namuna xabar)", "Namuna: tugma ishlayapti ✓"
-            elif kind == "lead" and len(parts) == 3:
+            elif kind == "cpa" and len(parts) == 2:
+                toast = await self._cpa_callback(int(parts[1]), who, chat_id, message_id)
+            elif kind == "lead" and len(parts) == 3:  # eski ko'rinishdagi xabarlarda qolgan tugmalar
                 lead = self.db.get_lead(int(parts[2]))
                 if lead:
                     status = "sotildi" if parts[1] == "sold" else "bolmadi"
                     self.db.set_lead_status(lead["id"], status, who)
-                    note = f"💰 Sotildi — {who}" if status == "sotildi" else f"🚫 Bo'lmadi — {who}"
                     toast = "Belgilandi ✓"
-                    profile = self.profiles.get(lead["account_id"])
                     conv = self.db.get_conv(lead["conv_id"]) or {}
-                    if profile:
-                        text, buttons = self._lead_card(self.db.get_lead(lead["id"]), profile.account, conv)
-                        await self.tg.edit(chat_id, message_id, text, buttons=buttons)
-                        note = ""
+                    await self._show_pressed(lead, chat_id, message_id)
                     self.db.log("lid", f"{conv.get('username') or lead['phone']}: {status} ({who})", lead["account_id"])
-            elif kind == "mk" and len(parts) >= 3:
-                toast = await self._market_callback(parts, who, chat_id, message_id)
             elif kind == "gap" and len(parts) == 3:
                 gap = self.db.get_gap(int(parts[2]))
                 if gap:
@@ -1404,7 +1508,7 @@ class Agent:
             lead["temperature"] = result.temperature
             lead["lead_reason"] = result.lead_reason
             events.append({"title": "🆕 Telegram guruhga lid ketadi",
-                           "html": tgfmt.lead_message(profile.account, {**conv, "phone": phone}, lead, "dm")})
+                           "html": self._sample_card(lead, conv["name"])})
             state["lead_sent"] = 1
         if result.unknown_question:
             events.append({"title": "❓ Sizga savol keladi (Reply qilib javob berasiz)",
@@ -1469,15 +1573,11 @@ class Agent:
         for lead in self.db.unsent_leads():
             account = self.db.get_account(lead["account_id"]) or {}
             chat = self.tg.resolve(account.get("tg_chat_id"))
-            if chat in down or not self.tg.ready(chat):
+            if chat in down or not self.tg.ready(chat) or lead["id"] in self._sending_leads:
                 continue
-            conv = self.db.get_conv(lead["conv_id"]) or {"id": lead["conv_id"], "phone": lead["phone"]}
-            text, buttons = self._lead_card(lead, account, conv)
-            msg_id = await self.tg.send(text, chat, buttons=buttons, topic=self.topic(account, "lid"))
-            if not msg_id:
+            if not await self._deliver_lead(lead["id"]):
                 down.add(chat)  # bu guruh hozir qabul qilmayapti — qolganini keyingi safar
                 continue
-            self.db.mark_lead_sent(lead["id"], self.tg.resolve(chat), msg_id)
             sent += 1
             if sent >= 20:
                 break  # Telegram guruhga daqiqasiga ~20 ta xabarga ruxsat beradi

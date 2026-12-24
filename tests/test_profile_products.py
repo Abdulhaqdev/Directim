@@ -4,7 +4,7 @@ import pytest
 from app.db import DB
 from app.market import problem
 from tests.test_flow import setup  # noqa: F401
-from tests.test_market import datas, lead, press, shox  # noqa: F401
+from tests.test_market import lead, send, shox  # noqa: F401
 from tests.test_panel import two  # noqa: F401
 
 
@@ -104,19 +104,16 @@ def test_lead_goes_to_profiles_own_stream(shox):  # noqa: F811
     n = lead(shox, pid)
     acc = db.get_lead(n)["account_id"]
     db.set_account_products(acc, {pid}, {pid}, {pid: "profil-oqimi"})
-    press(shox, f"mk:send:{n}:{pid}")
+    send(shox, n, pid)
     assert shox["server"].orders[0]["stream"] == "profil-oqimi"
 
 
-def test_button_appears_when_only_profile_stream_exists(shox):  # noqa: F811
+def test_profile_stream_alone_is_enough_to_send(shox):  # noqa: F811
     db, pid = shox["db"], shox["oqimsiz"]
     assert problem(db.get_product(pid))
     acc = next(iter(shox["agent"].profiles))
     db.set_account_products(acc, {pid}, {pid}, {pid: "profil-oqimi"})
-    n = lead(shox, pid)
-    assert f"mk:send:{n}:{pid}" in datas(shox["tg"].buttons[-1])
-    press(shox, f"mk:pick:{n}:0")
-    assert f"mk:set:{n}:{pid}" in datas(shox["tg"].edit_buttons[-1])
+    assert send(shox, lead(shox, pid), pid).status == "yuborildi"
 
 
 @pytest.fixture

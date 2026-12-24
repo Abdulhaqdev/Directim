@@ -264,7 +264,14 @@ class DB:
                 self.conn.execute("ALTER TABLE leads ADD COLUMN tg_sent INTEGER DEFAULT 1")
             for table, col, typ in (("leads", "status", "TEXT DEFAULT 'yangi'"), ("leads", "closed_at", "TEXT"),
                                     ("leads", "closed_by", "TEXT"), ("leads", "tg_chat_id", "TEXT"),
-                                    ("leads", "tg_message_id", "INTEGER"), ("gaps", "remind_at", "TEXT"), ("accounts", "tg_topic", "TEXT"),
+                                    ("leads", "tg_message_id", "INTEGER"),
+                                    # guruhda hozir ko'rinib turgan matn, lid kelgandagi va eslatma yuborilgandagi oxirgi xabar id'si
+                                    ("leads", "card", "TEXT"), ("leads", "first_msg", "INTEGER"), ("leads", "reminded_msg", "INTEGER"),
+                                    # admin CPA saytga kiritgan: qachon, kim, qaysi raqam
+                                    ("leads", "cpa_at", "TEXT"), ("leads", "cpa_by", "TEXT"), ("leads", "cpa_phone", "TEXT"),
+                                    # mijoz bosib kelgan reklama: {"post_id", "title", "at"}
+                                    ("conversations", "ad", "TEXT"),
+                                    ("gaps", "remind_at", "TEXT"), ("accounts", "tg_topic", "TEXT"),
                                     # mijoz javob kutmoqda (AI javob berishi bilan bo'shaydi) va muvaffaqiyatsiz urinishlar soni
                                     ("conversations", "reply_due", "TEXT"), ("conversations", "reply_tries", "INTEGER DEFAULT 0"),
                                     ("comments", "tries", "INTEGER DEFAULT 0"),
@@ -605,6 +612,14 @@ class DB:
     def product_categories(self) -> list[str]:
         return [r["category"] for r in self._all("SELECT DISTINCT category FROM products WHERE category IS NOT NULL ORDER BY category")]
 
+    def seen_posts(self, conv: dict, since: str) -> list[dict]:
+        """Mijoz ulashgan yoki tagiga komment yozgan postlar: {post_id, title, at}, yangisi birinchi."""
+        return self._all(
+            "SELECT d.post_id, d.title, m.created_at AS at FROM media d JOIN messages m ON m.id=d.message_id "
+            "WHERE m.conv_id=? AND m.role='user' AND d.kind<>'image' AND m.created_at>=? "
+            "UNION ALL SELECT media_id, NULL, created_at FROM comments WHERE account_id=? AND user_id=? AND media_id IS NOT NULL AND created_at>=? "
+            "ORDER BY at DESC", (conv["id"], since, conv.get("account_id"), conv.get("igsid"), since))
+
     def products_for_post(self, media_id: str) -> list[dict]:
         return [p for p in self.list_products() if media_id in p["post_ids"]]
 
@@ -874,8 +889,8 @@ class DB:
     # --- lidlar ---
     def add_lead(self, account_id: int, conv_id: str, phone: str, data: dict, source: str, tg_sent: bool = True) -> int:
         cur = self._exec(
-            "INSERT INTO leads(account_id, conv_id, phone, data, source, tg_sent, created_at) VALUES (?,?,?,?,?,?,?)",
-            (account_id, conv_id, phone, json.dumps(data, ensure_ascii=False), source, 1 if tg_sent else 0, iso()),
+            "INSERT INTO leads(account_id, conv_id, phone, data, source, tg_sent, first_msg, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (account_id, conv_id, phone, json.dumps(data, ensure_ascii=False), source, 1 if tg_sent else 0, self.max_message_id(conv_id), iso()),
         )
         return int(cur.lastrowid)
 
@@ -885,9 +900,37 @@ class DB:
             r["data"] = json.loads(r.get("data") or "{}")
         return rows
 
-    def mark_lead_sent(self, lead_id: int, chat_id: str | None = None, message_id: int | None = None) -> None:
-        self._exec("UPDATE leads SET tg_sent=1, tg_chat_id=COALESCE(?, tg_chat_id), tg_message_id=COALESCE(?, tg_message_id) WHERE id=?",
-                   (chat_id, message_id, lead_id))
+    def mark_lead_sent(self, lead_id: int, chat_id: str | None = None, message_id: int | None = None, card: str | None = None) -> None:
+        self._exec("UPDATE leads SET tg_sent=1, tg_chat_id=COALESCE(?, tg_chat_id), tg_message_id=COALESCE(?, tg_message_id), "
+                   "card=COALESCE(?, card) WHERE id=?", (chat_id, message_id, card, lead_id))
+
+    def live_leads(self, since: str) -> list[int]:
+        """Guruhdagi xabari kuzatib boriladigan lidlar: yaqinda suhbat, lid yoki CPA belgisi o'zgarganlari."""
+        return [r["id"] for r in self._all(
+            "SELECT l.id FROM leads l JOIN conversations c ON c.id=l.conv_id WHERE l.card IS NOT NULL AND l.tg_message_id IS NOT NULL "
+            "AND MAX(COALESCE(c.updated_at, ''), l.created_at, COALESCE(l.cpa_at, ''))>=? ORDER BY l.id", (since,))]
+
+    def set_lead_card(self, lead_id: int, card: str) -> None:
+        self._exec("UPDATE leads SET card=? WHERE id=?", (card, lead_id))
+
+    def set_lead_data(self, lead_id: int, data: dict) -> None:
+        self._exec("UPDATE leads SET data=? WHERE id=?", (json.dumps(data, ensure_ascii=False), lead_id))
+
+    def set_lead_reminded(self, lead_id: int, message_id: int) -> None:
+        self._exec("UPDATE leads SET reminded_msg=? WHERE id=?", (message_id, lead_id))
+
+    # --- CPA saytga qo'lda kiritilgan lidlar ---
+    def mark_cpa(self, lead_id: int, by: str) -> bool:
+        """Faqat birinchi bosgan odam uchun True."""
+        return self._exec("UPDATE leads SET cpa_at=?, cpa_by=?, cpa_phone=phone WHERE id=? AND cpa_at IS NULL", (iso(), by, lead_id)).rowcount == 1
+
+    def cpa_duplicate(self, lead: dict) -> bool:
+        """Shu raqam bundan oldin boshqa lid bilan CPA saytga ketganmi."""
+        return self._one("SELECT 1 AS x FROM leads WHERE cpa_phone=? AND id<>? AND (? IS NULL OR cpa_at<?) LIMIT 1",
+                         (lead["phone"], lead["id"], lead["cpa_at"], lead["cpa_at"])) is not None
+
+    def open_leads_with_phone(self, phone: str) -> list[int]:
+        return [r["id"] for r in self._all("SELECT id FROM leads WHERE phone=? AND cpa_at IS NULL AND card IS NOT NULL", (phone,))]
 
     def get_lead(self, lead_id: int) -> dict | None:
         row = self._one("SELECT * FROM leads WHERE id=?", (lead_id,))
@@ -1006,6 +1049,10 @@ class DB:
 
     def gap_by_tg(self, chat_id: str, message_id: int) -> dict | None:
         return self._one("SELECT * FROM gaps WHERE tg_chat_id=? AND tg_message_id=?", (str(chat_id), message_id))
+
+    def has_open_question(self, conv_id: str) -> bool:
+        return self._one("SELECT 1 AS x FROM gap_waiters w JOIN gaps g ON g.id=w.gap_id WHERE w.conv_id=? AND g.status='kutilmoqda' LIMIT 1",
+                         (conv_id,)) is not None
 
     def gap_waiters(self, gap_id: int) -> list[str]:
         return [r["conv_id"] for r in self._all("SELECT conv_id FROM gap_waiters WHERE gap_id=?", (gap_id,))]

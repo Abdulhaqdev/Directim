@@ -2,6 +2,15 @@
 
 Faqat o'zingiz uchun. Bitta serverda bir nechta Instagram profil ishlaydi: kitoblar, bolalar naborlari, umumiy mahsulotlar va hokazo.
 
+## Telegram'dagi lid xabari
+
+Raqam qoldirgan har bir mijoz uchun guruhga bitta xabar keladi: mahsulot havolasi va nomi, ism, telefon, suhbat holati va «Panelda ochish». Ism yoki telefon ustiga bosilsa, nusxa olinadi.
+
+- **Mahsulot** avval mijoz bosgan reklama yoki postdan, bo'lmasa suhbatdan olinadi. Aniqroq chiqishi uchun mahsulot sahifasida unga tegishli postlarni belgilang. Havola chiqishi uchun mahsulotning sayt manzili kiritilgan bo'lishi kerak («Oqimlar» sahifasidagi raqam).
+- **Holat** xabarning o'zida yangilanadi: `JAVOB KERAK` (oxirgi xabarga 2 daqiqada javob ketmagan), `Chatbot javob berdi`, `Operator javob berdi`, `Suhbat tugadi`.
+- **Eslatma.** Mijoz liddan keyin yana yozib javobsiz qolsa, lid xabariga reply bo'lib bitta eslatma keladi. Keyingisi faqat javob berilgandan so'ng yana tashlab qo'yilsa keladi.
+- **«CPA saytga yubordim»** tugmasini kontaktni CPA saytga kiritgan admin bosadi. Tugma hammada yo'qoladi. Shu raqam bilan yangi lid kelsa, xabarda ogohlantirish chiqadi.
+
 ## Qanday ishlaydi
 
 ```

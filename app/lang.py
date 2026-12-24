@@ -35,6 +35,10 @@ def _convert(word: str, table: dict[str, str]) -> str:
     return "".join(out)
 
 
+def to_latin(text: str) -> str:
+    return _WORD.sub(lambda m: _convert(m.group(), _TO_LAT), text)
+
+
 def fix_mixed(text: str | None) -> str | None:
     """Ichida ikki alifbo aralashgan so'zlarni matnning asosiy alifbosiga o'tkazadi.
     «BabyNestни» kabi lotincha nomga kirillcha qo'shimcha ulangan so'zlar o'zgarmaydi."""

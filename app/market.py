@@ -59,9 +59,6 @@ class Market:
     def enabled(self) -> bool:
         return bool(self.api_key())
 
-    def sendable(self, products: list[dict]) -> list[dict]:
-        return [p for p in products if problem(p) is None]
-
     async def _on_site(self, product: dict) -> bool:
         """Mahsulot sahifasi hali bormi. Sayt javob bermasa — bor deb hisoblaymiz (qarorni Shoxmarket qiladi)."""
         try:

@@ -22,6 +22,7 @@
       <label for="parol">Parol</label>
       <div class="pw">{{ icon('lock') }}<input id="parol" type="password" name="parol" autocomplete="current-password" autofocus required></div>
     </div>
+    {% if keyin != '/' %}<input type="hidden" name="keyin" value="{{ keyin }}">{% endif %}
     <button class="btn lg block">Kirish</button>
   </form>
 </div></div>

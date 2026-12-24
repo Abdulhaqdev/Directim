@@ -14,7 +14,7 @@ import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 import yaml
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import catalog, media, panel_view as view, scraper
+from . import catalog, leadcard, media, panel_view as view, scraper
 from .ai import AI
 from .control import ControlAgent
 from .db import DB, conv_key, iso
@@ -114,7 +114,7 @@ bootstrap()
 agent = Agent(db, tg, ai, make_ig, env.reply_debounce_seconds)
 agent.media_dir = Path(env.db_path).resolve().parent / "media"
 agent.spend = spend
-agent.market = Market(db, lambda: env.shox_api_key, env.shox_endpoint)
+market = Market(db, lambda: env.shox_api_key, env.shox_endpoint)
 control = ControlAgent(db, agent, tg, telegram_chat=lambda: env.telegram_chat_id)
 
 
@@ -182,6 +182,7 @@ JOBS = [
     Job("yuklanmagan rasmlar", MINUTE, agent.retry_media, delay=15),
     Job("eslatmalar", MINUTE, agent.run_followups),
     Job("yuborilmagan lidlar", MINUTE, agent.retry_unsent_leads),
+    Job("lid xabarlari holati", 10, agent.refresh_lead_cards, delay=5),
     Job("yuborilmagan xabarlar", MINUTE, agent.flush_outbox),
     Job("keyinroq savollari", MINUTE, agent.send_due_reminders),
 ]
@@ -379,24 +380,37 @@ def is_logged_in(request: Request) -> bool:
 
 def admin(request: Request) -> str:
     if not is_logged_in(request):
-        raise HTTPException(303, "Kirish kerak", headers={"Location": "/kirish"})
+        path = request.scope.get("raw_path", b"").decode("latin-1").split("?")[0] if request.method == "GET" else ""
+        raise HTTPException(303, "Kirish kerak", headers={"Location": _login_url(path)})
     return "admin"
 
 
+def _inner_path(path: str) -> str:
+    """Faqat shu panelning o'z sahifasi: begona saytga yo'naltirib yuborib bo'lmasin."""
+    return path if re.fullmatch(r"/(?![/\\])[\w\-./%:~]*", path or "") else "/"
+
+
+def _login_url(path: str, **params) -> str:
+    """Kirgandan keyin aynan so'ralgan sahifa ochiladi (Telegram'dagi «Panelda ochish»)."""
+    if _inner_path(path) != "/":
+        params["keyin"] = path
+    return "/kirish" + (f"?{urlencode(params)}" if params else "")
+
+
 @app.get("/kirish")
-async def login_page(request: Request, xato: str = ""):
+async def login_page(request: Request, xato: str = "", keyin: str = ""):
     return templates.TemplateResponse(request, "login.html", {"xato": xato, "no_password": not env.admin_password,
-                                                              "blocked": _login_blocked(request)})
+                                                              "blocked": _login_blocked(request), "keyin": _inner_path(keyin)})
 
 
 @app.post("/kirish")
-async def login(request: Request, parol: str = Form("")):
+async def login(request: Request, parol: str = Form(""), keyin: str = Form("")):
     if _check_password(request, parol):
-        resp = RedirectResponse("/", 303)
+        resp = Response(status_code=303, headers={"Location": _inner_path(keyin)})
         resp.set_cookie(SESSION_COOKIE, _session_token(), httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30,
                         secure=_is_https(request))
         return resp
-    return RedirectResponse("/kirish?xato=1", 303)
+    return Response(status_code=303, headers={"Location": _login_url(keyin, xato=1)})
 
 
 @app.get("/chiqish")
@@ -602,10 +616,8 @@ async def telegram_samples(_: str = Depends(admin)):
     problem = await tg.setup_topics(env.telegram_chat_id)
     ok = 0
     ok += bool(await tg.send("🧪 <b>Namuna xabarlar</b> — guruhda nima kelishini ko'rsatadi. Tugmalarni bosib ko'ring.", env.telegram_chat_id))
-    ok += bool(await tg.send(tgfmt.lead_message(acc, conv, {"phone": "+998 90 123 45 67", "interest": "Saodat asri", "region": "Samarqand",
-                                                            "for_whom": "o'g'limga", "summary": "Saodat asri to'plamini so'radi, raqam qoldirdi",
-                                                            "temperature": "issiq", "lead_reason": "aniq xarid-niyati · raqam berdi"}, "dm"),
-                             env.telegram_chat_id, buttons=demo("💰 Sotildi", "🚫 Bo'lmadi"), topic=agent.topic(acc, "lid")))
+    ok += bool(await tg.send(tgfmt.lead_message(None, "+998901234567", "Malika", "Saodat asri", "https://shoxmarket.uz/product/27", leadcard.CHATBOT),
+                             env.telegram_chat_id, buttons=[[("CPA saytga yubordim", "demo:1")]], topic=agent.topic(acc, "lid")))
     ok += bool(await tg.send(tgfmt.gap_message(acc, conv, "Kitobning muqovasi qattiqmi?", None, 0, 1, iso()), env.telegram_chat_id,
                              buttons=demo("❌ Kerak emas", "⏰ Keyinroq"), topic=agent.topic(acc, "savol")))
     ok += bool(await tg.send(tgfmt.handoff_message(acc, conv, "Mijoz shikoyat qildi", "Boshqa nashr kelibdi"), env.telegram_chat_id,
@@ -777,7 +789,7 @@ async def profile_page(acc_id: int, request: Request, _: str = Depends(admin), x
     history = json.loads(db.kv_get(f"tarix:{acc_id}", "") or "{}")
     return render(request, "profile.html", cur=acc, acc=acc, history=history, masked=(token[:6] + "…" + token[-4:]) if len(token) > 12 else "", simple=simple, groups=list(groups.items()),
                   product_groups=[(c, items, sum(p["sold"] for p in items)) for c, items in groups_of.items()],
-                  sold=len(sold), total=sum(map(len, groups_of.values())), has_key=agent.market.enabled, xato=xato, ok=ok,
+                  sold=len(sold), total=sum(map(len, groups_of.values())), has_key=market.enabled, xato=xato, ok=ok,
                   posts=agent.profiles[acc_id].posts if acc_id in agent.profiles else [])
 
 
@@ -1106,7 +1118,7 @@ async def streams_page(request: Request, _: str = Depends(admin), xato: str = ""
     rows = [{**p, "offer": offer_id(p), "problem": problem(p), "own": [name for name, mine in own.items() if mine.get(p["id"], {}).get("stream")]}
             for p in db.list_products()]
     rows.sort(key=lambda p: (p["offer"] is None, p["category"] or "", p["name"] or ""))
-    return render(request, "streams.html", rows=rows, ready=sum(p["problem"] is None for p in rows), has_key=agent.market.enabled, xato=xato, ok=ok)
+    return render(request, "streams.html", rows=rows, ready=sum(p["problem"] is None for p in rows), has_key=market.enabled, xato=xato, ok=ok)
 
 
 @app.post("/oqimlar")

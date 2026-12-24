@@ -99,7 +99,7 @@
 </section>
 
 <section class="card" id="shoxmarket" aria-labelledby="sh-h">
-  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('bag') }}</span><div><h2 id="sh-h">Shoxmarket</h2><p class="sub">Lidni Telegram'dagi tugma bilan mahsulotning o'z oqimiga yuborish uchun.</p></div></div>
+  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('bag') }}</span><div><h2 id="sh-h">Shoxmarket</h2><p class="sub">Lidni avtomatik yuborish uchun. Hozir ishlatilmaydi: kontaktni CPA saytga admin o'zi kiritadi.</p></div></div>
   {% if env.shox_api_key %}<span class="badge ok"><span class="dot ok"></span>kalit kiritilgan</span>{% else %}<span class="badge warn">kalit kerak</span>{% endif %}</div>
   <form method="post" action="/ulanishlar" class="row nowrap">
     <input type="password" name="shox_api_key" aria-label="Shoxmarket API kaliti" placeholder="{{ mask(env.shox_api_key) or 'admin.shoxmarket.uz profilidagi API kalit' }}" autocomplete="off">

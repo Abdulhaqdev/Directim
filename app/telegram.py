@@ -1,4 +1,4 @@
-"""Telegram: lidlar, savollar, ogohlantirishlar — tugmalar bilan (Sotildi/Bo'lmadi, Kerak emas/Keyinroq, Qayta ochish)."""
+"""Telegram: lidlar, savollar, ogohlantirishlar — tugmalar bilan (CPA saytga yubordim, Kerak emas/Keyinroq, Qayta ochish)."""
 from __future__ import annotations
 
 import html
@@ -8,6 +8,7 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import httpx
 
@@ -38,7 +39,7 @@ def _markup(buttons: Buttons | None) -> dict | None:
 
 # Standart topiclar (alohida guruh yoki «turi bo'yicha» tanlangan profil): nomi, belgisi rangi (Telegram faqat 6 ta rangga ruxsat beradi), nima kelishi
 TOPICS: dict[str, tuple[str, int, str]] = {
-    "lid": ("🟢 Lidlar", 0x8EEE98, "Raqam qoldirgan mijozlar. «Sotildi» va «Bo'lmadi» tugmalari bilan."),
+    "lid": ("🟢 Lidlar", 0x8EEE98, "Raqam qoldirgan mijozlar. «CPA saytga yubordim» tugmasi bilan."),
     "operator": ("🙋 Operator kerak", 0xFB6F5F, "Mijoz odam bilan gaplashmoqchi. «AI davom etsin» tugmasi bilan."),
     "savol": ("❓ Savollar", 0xFFD67E, "AI javobini bilmagan savollar. Reply qilib javob yozasiz."),
     "izoh": ("🛡 Salbiy izohlar", 0xCB86DB, "Haqorat va spam izohlar. «Qayta ochish» tugmasi bilan."),
@@ -205,9 +206,11 @@ class Telegram:
         return None
 
     async def edit(self, chat_id: str, message_id: int, text: str, buttons: Buttons | None = None) -> bool:
+        """False — keyinroq qayta urinish kerak (aloqa yoki limit). Matn o'zgarmagan yoki xabar o'chirilgan bo'lsa urinish foydasiz — True."""
         body = {"chat_id": chat_id, "message_id": message_id, "text": text[:4000], "parse_mode": "HTML",
                 "disable_web_page_preview": True, "reply_markup": _markup(buttons) or {"inline_keyboard": []}}
-        return bool((await self._call("editMessageText", body)).get("ok"))
+        res = await self._call("editMessageText", body)
+        return bool(res.get("ok")) or res.get("error_code") in (400, 403)
 
     async def answer_callback(self, callback_id: str, text: str = "") -> None:
         await self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:190]})
@@ -255,7 +258,6 @@ def _links(conv: dict) -> list[str]:
     if conv.get("username"):
         lines.append(f'🔗 <b>Suhbat:</b> <a href="https://ig.me/m/{esc(conv["username"])}">Instagram\'da ochish</a>')
     if PANEL_URL and conv.get("id"):
-        from urllib.parse import quote
         lines.append(f'🗂 <b>Panel:</b> <a href="{PANEL_URL}/dialog/{quote(str(conv["id"]))}">ochish</a>')
     return lines
 
@@ -274,73 +276,35 @@ def _ago(iso_time: str | None) -> str:
     return f"{minutes // 60} soat oldin" if minutes < 1440 else f"{minutes // 1440} kun oldin"
 
 
-TEMPERATURE = {"issiq": "🔥 TEZKOR", "iliq": "🌤 Iliq", "sovuq": "❄️ Sovuq"}
+UNKNOWN = "aniqlanmadi"
 
 
-def lead_message(account: dict, conv: dict, data: dict, source: str, update: bool = False) -> str:
-    kind = {"dm": "DM", "comment": "komment", "followup": "DM", "xotira": "DM"}.get(source, source)
-    temp = TEMPERATURE.get(data.get("temperature") or "", "")
-    head = "ℹ️ <b>LID YANGILANDI</b>" if update else "🟢 <b>LEAD</b>" + (f" · {temp}" if temp else "") + " · 📞 Yangi mijoz raqami!"
-    lines = [head, "",
-             f"👤 <b>Mijoz:</b> {_who(conv)}",
-             f"📞 <b>Telefon:</b> {esc(data.get('phone') or conv.get('phone'))}",
-             f"🌐 <b>Kanal:</b> {_channel(account, kind)}"]
-    if data.get("interest"):
-        lines.append(f"🛍 <b>Qiziqish:</b> {esc(data['interest'])}")
-    if data.get("for_whom"):
-        lines.append(f"🎯 <b>Kim uchun:</b> {esc(data['for_whom'])}")
-    if data.get("region"):
-        lines.append(f"📍 <b>Viloyat:</b> {esc(data['region'])}")
-    if data.get("summary"):
-        lines.append(f"📝 <b>Xulosa:</b> <i>{esc(data['summary'][:400])}</i>")
-    if data.get("lead_reason"):
-        lines.append(f"⚡ <b>Sabab:</b> <i>{esc(data['lead_reason'][:200])}</i>")
-    lines += _links(conv)
-    if not update:
-        lines += ["", "<i>Mijozga qo'ng'iroq qiling va natijani tugma bilan belgilang.</i>"]
+def _panel_line(conv_id: str | None) -> list[str]:
+    return [f'Suhbat: <a href="{PANEL_URL}/dialog/{quote(str(conv_id))}">Panelda ochish</a>'] if PANEL_URL and conv_id else []
+
+
+def lead_message(conv_id: str | None, phone: str | None, name: str | None, product: str | None, url: str | None, status: str,
+                 duplicate: bool = False, cpa_sent: bool = False) -> str:
+    """Lid xabari. duplicate — raqam avval boshqa lid bilan CPA saytga ketgan, cpa_sent — shu lidning o'zi yuborilgan."""
+    lines = [esc(url)] if url else []
+    lines += [f"Mahsulot: {esc(_short(product or UNKNOWN, 200))}",
+              f"Ism: <code>{esc(_short(name, 100))}</code>" if name else f"Ism: {UNKNOWN}",
+              f"Telefon: <code>{esc(re.sub(r'[^+0-9]', '', phone or ''))}</code>", "",
+              f"Holat: {status}"]
+    lines += _panel_line(conv_id)
+    if duplicate:
+        lines += ["", "DIQQAT: bu raqam avval CPA saytga yuborilgan"]
+    if cpa_sent:
+        lines += ["", "CPA SAYTGA YUBORILDI. Ism va telefon tasdiqlandi"]
     return "\n".join(lines)
 
 
 def lead_buttons(lead_id: int) -> Buttons:
-    return [[("💰 Sotildi", f"lead:sold:{lead_id}"), ("🚫 Bo'lmadi", f"lead:lost:{lead_id}")]]
+    return [[("CPA saytga yubordim", f"cpa:{lead_id}")]]
 
 
-def market_buttons(lead_id: int, product: dict | None, orders: list[dict]) -> Buttons:
-    """Shoxmarket tugmalari. product — hozir yuborishga tayyor mahsulot (bo'lmasa tanlash taklif qilinadi).
-    Mahsulot raqami tugmaning ichida: kartada nima ko'rinsa, aynan o'sha ketadi."""
-    rows: Buttons = [[(f"🔁 Qayta yuborish: {_short(o['product_name'])}", f"mk:force:{lead_id}:{o['product_id']}")]
-                     for o in orders if o["status"] == "noaniq"]
-    if product:
-        rows.append([(f"🛒 Shoxmarket: {_short(product['name'])}", f"mk:send:{lead_id}:{product['id']}")])
-        rows.append([("🔄 Boshqa mahsulot", f"mk:pick:{lead_id}:0"), ("📦 Tugagan", f"mk:out:{lead_id}:{product['id']}")])
-    else:
-        label = "➕ Yana mahsulot" if any(o["status"] == "yuborildi" for o in orders) else "🛒 Shoxmarket: mahsulotni tanlash"
-        rows.append([(label, f"mk:pick:{lead_id}:0")])
-    return rows
-
-
-def market_list_buttons(lead_id: int, products: list[dict], page: int, size: int = 8) -> Buttons:
-    pages = max(1, -(-len(products) // size))
-    page = min(max(page, 0), pages - 1)
-    rows: Buttons = [[(_short(p["name"], 44), f"mk:set:{lead_id}:{p['id']}")] for p in products[page * size:(page + 1) * size]]
-    nav = ([("◀️", f"mk:pick:{lead_id}:{page - 1}")] if page else []) + ([("▶️", f"mk:pick:{lead_id}:{page + 1}")] if page < pages - 1 else [])
-    return rows + ([nav] if nav else []) + [[("↩️ Orqaga", f"mk:back:{lead_id}")]]
-
-
-def market_lines(orders: list[dict], warning: str = "") -> list[str]:
-    """Lid kartasidagi Shoxmarket holati."""
-    out = []
-    for o in orders:
-        name, who = esc(o["product_name"]), esc(o.get("sent_by") or "")
-        if o["status"] == "yuborildi":
-            out.append(f"🛒 Shoxmarket'ga yuborildi: «{name}»" + (f" #{esc(o['market_id'])}" if o.get("market_id") else "") + f" — {who}")
-        elif o["status"] == "noaniq":
-            out.append(f"⚠️ «{name}»: Shoxmarket'dan javob kelmadi. Avval panelida tekshiring — {who}")
-        elif o["status"] == "xato":
-            out.append(f"⚠️ «{name}» yuborilmadi: {esc(o.get('message') or 'sababi aytilmadi')} — {who}")
-    if warning:
-        out.append(f"⚠️ Shoxmarket: {esc(warning)}")
-    return out
+def lead_reminder(conv_id: str | None, name: str | None, text: str) -> str:
+    return "\n".join([f"JAVOB KERAK: {esc(_short(name or 'Mijoz', 100))} yana yozdi", f'Xabari: "{esc(_short(text, 500))}"', *_panel_line(conv_id)])
 
 
 def _short(text: str, limit: int = 30) -> str:
@@ -418,5 +382,4 @@ def moderation_buttons(account_id: int, comment_id: str, action: str) -> Buttons
 
 def stamp(text: str, note: str) -> str:
     """Tugma bosilgandan keyin xabar oxiriga natija qo'shish."""
-    text = re.sub(r"\n\n<i>Mijozga qo'ng'iroq qiling.*?</i>$", "", text, flags=re.S)
     return f"{text}\n\n<b>{note}</b>"

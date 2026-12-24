@@ -200,3 +200,41 @@ def test_control_agent_reads_dialog_and_counts_like_panel(tmp_path):
     assert count() == (1, 1)
     db.add_message(c["id"], "operator", "Salom, yordam beraman")  # operator javob berdi: panelda ham belgi yo'qoladi
     assert count() == (0, 0)
+
+
+def test_panel_link_survives_login(two):
+    """Telegram'dagi «Panelda ochish»: parol so'ralsa ham, kirgach aynan shu suhbat ochiladi."""
+    main, client, _ = two
+    from fastapi.testclient import TestClient
+    guest = TestClient(main.app, client=("10.9.8.7", 1))
+    r = guest.get("/dialog/1%3Aali", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/kirish?keyin=%2Fdialog%2F1%253Aali"
+    page = guest.get(r.headers["location"]).text
+    assert 'name="keyin" value="/dialog/1%3Aali"' in page
+    r = guest.post("/kirish", data={"parol": "xato", "keyin": "/dialog/1%3Aali"}, follow_redirects=False)
+    assert r.headers["location"] == "/kirish?xato=1&keyin=%2Fdialog%2F1%253Aali"
+    r = guest.post("/kirish", data={"parol": "parol", "keyin": "/dialog/1%3Aali"}, follow_redirects=False)
+    assert r.headers["location"] == "/dialog/1%3Aali"
+    for bad in ("https://yomon.uz", "//yomon.uz", "/\\yomon.uz", "/\t/yomon.uz", ""):
+        r = guest.post("/kirish", data={"parol": "parol", "keyin": bad}, follow_redirects=False)
+        assert r.headers["location"] == "/"
+
+
+def test_sample_lead_looks_like_the_real_one(two, monkeypatch):
+    main, client, _ = two
+    sent = []
+
+    async def send(text, *_, buttons=None, **__):
+        sent.append((text, buttons))
+        return len(sent)
+
+    async def topics(*_):
+        return ""
+    monkeypatch.setattr(main.tg, "send", send)
+    monkeypatch.setattr(main.tg, "setup_topics", topics)
+    monkeypatch.setattr(main.env, "telegram_bot_token", "t")
+    monkeypatch.setattr(main.env, "telegram_chat_id", "-1")
+    assert "5 ta namuna" in client.post("/telegram/namuna").text
+    text, buttons = next(x for x in sent if "Telefon:" in x[0])
+    assert "Ism: <code>Malika</code>\nTelefon: <code>+998901234567</code>\n\nHolat: Chatbot javob berdi" in text
+    assert buttons == [[("CPA saytga yubordim", "demo:1")]]
