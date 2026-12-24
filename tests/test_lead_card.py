@@ -431,3 +431,98 @@ def test_edit_tells_whether_to_try_again():
         reply.clear()
         reply.update(body)
         assert run(t.edit("-100main", 5, "x")) is done
+
+
+# ===================== AI jim payt qoldirilgan birinchi raqam =====================
+def leads(s):
+    return [(x["phone"], x["tg_sent"]) for x in s["db"].list_leads()]
+
+
+PHONE = "+998907654321"
+
+
+def test_first_phone_while_operator_is_talking_becomes_lead(s):
+    write(s, "salom", "m1", answer=dm("Assalomu alaykum!"))
+    operator(s, "Raqamingizni yozing", "o1")
+    write(s, "90 765 43 21", "m2")
+    write(s, "90 765 43 21", "m3")
+    assert leads(s) == [(PHONE, 1)] and status(s) == "Operator javob berdi"
+    assert len(s["ig_books"].dms) == 1 and len(s["ai"].calls) == 1  # mijozga hech narsa yozilmadi
+
+
+def test_first_phone_when_ai_is_off_for_dialog(s):
+    write(s, "salom", "m1", answer=dm("Assalomu alaykum!"))
+    s["db"].update_conv(conv_key(s["books"], "ali"), ai_enabled=0)
+    write(s, "90 765 43 21", "m2")
+    assert leads(s) == [(PHONE, 1)]
+
+
+@pytest.mark.parametrize("panel", [False, True])
+def test_operator_writes_before_chatbot_manages_to_answer(s, panel):
+    """Raqam keldi, AI hali javob yozmasidan operator yozib qo'ydi."""
+    s["agent"].debounce = 1  # echo tekshiruvi 0.5 soniya oladi
+
+    async def go():
+        a = s["agent"]
+        await a.handle_webhook(msg_event(BOOKS_IG, "ali", "90 765 43 21", "m1"))
+        if panel:
+            await a.send_operator_message(conv_key(s["books"], "ali"), "Rahmat")
+        else:
+            await a.handle_webhook(msg_event(BOOKS_IG, BOOKS_IG, "Rahmat", "o1", echo=True, recipient="ali"))
+        await a.flush()
+    run(go())
+    assert leads(s) == [(PHONE, 1)] and s["ai"].calls == [] and len(s["tg"].sent) == 1
+
+
+@pytest.mark.parametrize("phone_first", [True, False])
+def test_operator_writes_while_chatbot_is_writing(s, phone_first):
+    a, ai = s["agent"], s["ai"]
+    orig = ai.dm_reply
+
+    async def slow(*args):
+        await asyncio.sleep(1)
+        return await orig(*args)
+    ai.dm_reply = slow
+    ai.dm_queue.append(dm("Rahmat!"))
+
+    async def go():
+        await a.handle_webhook(msg_event(BOOKS_IG, "ali", "90 765 43 21" if phone_first else "salom", "m1"))
+        await asyncio.sleep(0.1)
+        if not phone_first:
+            await a.handle_webhook(msg_event(BOOKS_IG, "ali", "90 765 43 21", "m2"))
+        await a.handle_webhook(msg_event(BOOKS_IG, BOOKS_IG, "Men javob beraman", "o1", echo=True, recipient="ali"))
+        await a.flush()
+    run(go())
+    assert leads(s) == [(PHONE, 1)] and len(s["tg"].sent) == 1
+
+
+def test_phone_after_reply_limit_becomes_lead(s):
+    write(s, "salom", "m1", answer=dm("Assalomu alaykum!"))
+    s["db"].update_conv(conv_key(s["books"], "ali"), ai_replies=10)
+    write(s, "90 765 43 21", "m2")
+    assert leads(s) == [(PHONE, 1)]
+
+
+def test_phone_waiting_for_broken_ai_is_not_lost(s):
+    """AI ishlamay turganda raqam keldi, keyin operator yozdi yoki AI bu xabarga javob tuza olmadi."""
+    s["ai"].dm_queue.append(None)
+    write(s, "90 765 43 21", "m1")
+    assert leads(s) == []  # AI tiklangach o'zi javob berib, lid qiladi
+    operator(s, "Salom", "o1")
+    assert leads(s) == [(PHONE, 1)]
+    s["ai"].unavailable = False
+    s["agent"].reset_ai_backoff()
+    s["db"].update_conv(s["db"].ensure_conv(s["books"], "vali", "vali")["id"], reply_tries=2)
+    s["ai"].dm_queue.append(None)
+    write(s, "91 222 33 44", "v1", who="vali")
+    assert leads(s)[0] == ("+998912223344", 1)
+
+
+def test_phone_is_not_lost_when_reply_is_no_longer_possible(s):
+    s["ai"].dm_queue.append(None)
+    write(s, "90 765 43 21", "m1")
+    s["agent"].reset_ai_backoff()
+    later(s, 24 * 60)
+    s["db"].update_conv(conv_key(s["books"], "ali"), reply_due=iso(parse_iso("2026-01-01T00:00:00+00:00")))
+    run(s["agent"].retry_replies())
+    assert leads(s) == [(PHONE, 1)]

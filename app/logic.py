@@ -327,6 +327,7 @@ class Agent:
             return False
         self.db.add_message(conv_id, "operator", text.strip(), "dm", mids[0] if mids else None)
         self._pause(profile, conv_id)
+        await self._lead_if_silent(profile, conv_id)
         return True
 
     async def _is_own_echo(self, mid: str | None, igsid: str | None, text: str | None = None) -> bool:
@@ -389,6 +390,7 @@ class Agent:
             self._keep_media(msg_id, message)
             hours = self._pause(profile, conv["id"])
             self.db.log("operator", f"{conv.get('username') or recipient}: qo'lda yozildi, AI {hours:g} soat jim", profile.id)
+            await self._lead_if_silent(profile, conv["id"])
             return
 
         if not sender or (mid and self.db.has_mid(mid)):
@@ -432,13 +434,18 @@ class Agent:
             return
         if self.ai_active(conv):
             self._schedule_reply(conv["id"])
-        elif conv.get("lead_sent"):
-            await self._silent_lead(profile, conv["id"], text)  # operator gaplashyapti: raqam tuzatilsa lid xabarida ham o'zgarsin
+        else:  # operator gaplashyapti yoki dialogda AI o'chirilgan
+            await self._silent_lead(profile, conv["id"], text)
 
-    async def _silent_lead(self, profile: Profile, conv_id: str, text: str) -> None:
-        """AI javob bermaydigan rejimda ham (Direct o'chiq yoki test rejimi) raqam qoldirgan mijoz lid bo'ladi."""
+    async def _lead_if_silent(self, profile: Profile, conv_id: str) -> None:
+        """AI javobini kutib turgan raqam, AI jim bo'lib qolsa, yo'qolmasin. Javob hozir yozilayotgan bo'lsa — _run_reply o'zi tekshiradi."""
+        if conv_id not in self._running and not self.ai_active(self.db.get_conv(conv_id)):
+            await self._silent_lead(profile, conv_id)
+
+    async def _silent_lead(self, profile: Profile, conv_id: str, text: str = "") -> None:
+        """AI javob bermayotganda ham (test rejimi, operator gaplashyapti, chegara tugagan) raqam qoldirgan mijoz lid bo'ladi."""
         conv = self.db.get_conv(conv_id)
-        phone = extract_phone(text)
+        phone = extract_phone(text) or (None if conv.get("lead_sent") else conv.get("phone"))
         if not phone:
             return
         if conv.get("lead_sent"):
@@ -566,6 +573,9 @@ class Agent:
             if conv and self.ai_active(conv):
                 self.db.update_conv(conv_id, reply_due=iso())
                 self._pending[conv_id] = self.spawn(self._delayed_reply(conv_id, tail="\n".join(late)))
+                return result
+        if (conv := self.db.get_conv(conv_id)) and (profile := self.profiles.get(conv["account_id"])):
+            await self._lead_if_silent(profile, conv_id)
         return result
 
     async def _reply_failed(self, conv_id: str) -> None:
@@ -580,6 +590,7 @@ class Agent:
         self.db.update_conv(conv_id, reply_due=None, reply_tries=0, handoff_sent=1)
         profile = self.profiles.get(conv["account_id"])
         if profile:
+            await self._silent_lead(profile, conv_id)
             last = self.db.history(conv_id, 1)
             await self._handoff(profile, conv, "AI bu xabarga javob tuza olmadi", last[-1]["text"] if last else "")
 
@@ -606,6 +617,8 @@ class Agent:
             if not wanted:
                 lock.release()
                 self.db.update_conv(conv_id, reply_due=None, reply_tries=0)
+                if conv and profile:
+                    await self._silent_lead(profile, conv_id)
                 continue
             if await self._run_reply(conv_id, lock):
                 sent += 1
@@ -710,6 +723,7 @@ class Agent:
         if conv.get("ai_replies", 0) >= max_replies and not force:
             if source == "followup":
                 return None  # eslatma uchun "operator kerak" deb yolg'on signal bermaymiz
+            await self._silent_lead(profile, conv_id)
             if not conv.get("handoff_sent"):
                 last = self.db.history(conv_id, 1)
                 await self._handoff(profile, conv, f"AI {max_replies} ta javob chegarasiga yetdi", last[-1]["text"] if last else "")
