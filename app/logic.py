@@ -251,7 +251,7 @@ class Agent:
 
     # --- Guruhdagi topiclar ---
     def topic_choice(self, account: dict) -> str:
-        """Profil xabarlari qaysi topicka tushadi: "tur" (xabar turi bo'yicha) yoki "p<id>" (shu profilning topigi).
+        """Profil lidlari qaysi topicka tushadi: "tur" (xabar turi bo'yicha) yoki "p<id>" (shu profilning topigi).
         Tanlanmagan bo'lsa: umumiy guruhda profilning o'z topigi, alohida guruhda standart topiclar."""
         chat = self.tg.resolve(account.get("tg_chat_id"))
         choice = account.get("tg_topic") or ""
@@ -260,9 +260,9 @@ class Agent:
         return f"p{account['id']}" if account.get("id") and chat == self.tg.resolve() else "tur"
 
     def topic(self, account: dict, kind: str) -> str:
-        """Xabar turi (TOPICS kaliti) → topic kaliti. Xato va hisobotlar doim «Tizim» da."""
+        """Xabar turi (TOPICS kaliti) → topic kaliti. Profil topigida faqat lidlar, mijozga javob kutayotganlar «Javobsiz savollar» da."""
         choice = self.topic_choice(account)
-        return kind if choice == "tur" or kind == "tizim" else choice
+        return kind if choice == "tur" else tgfmt.SHARED.get(kind, choice)
 
     def topic_plan(self, chat_id: str) -> dict[str, tuple]:
         """Guruhda kerak bo'ladigan topiclar: avval profillarniki, keyin standartlari."""

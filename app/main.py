@@ -508,7 +508,7 @@ async def connections(request: Request, _: str = Depends(admin), xato: str = "",
                   topics=tgfmt.TOPICS, topic_names={f"p{a['id']}": tgfmt.profile_topic(a) for a in db.list_accounts()},
                   topics_ready=bool(env.telegram_chat_id) and all(k in tg.topics() for k in agent.topic_plan(env.telegram_chat_id)),
                   tg_rows=_tg_rows(),
-                  topics_problem=tg.topic_problems.get(tg.resolve()),
+                  topics_problem=tg.topic_problems.get(tg.resolve()), savol_topigi=tg.topic_link("savol"),
                   tg_chats=json.loads(db.kv_get("tg_chats", "{}") or "{}"),
                   webhook_url=f"{env.public_url}/webhook" if env.public_url else "",
                   callback_url=f"{env.public_url}/instagram/callback" if env.public_url else "")
@@ -602,6 +602,14 @@ async def telegram_attach(request: Request, _: str = Depends(admin)):
     if problems:
         return back("/ulanishlar#telegram", xato="Saqlandi, lekin topic ochilmadi. " + problems[0])
     return back("/ulanishlar#telegram", ok="Profillar topiclarga biriktirildi.")
+
+
+@app.post("/telegram/savol-topigi")
+async def telegram_question_topic(havola: str = Form(""), _: str = Depends(admin)):
+    """Javobsiz savollar egasi o'zi ochgan topicga tushsin."""
+    if not tg.use_topic("savol", havola):
+        return back("/ulanishlar#telegram", xato="Havola asosiy guruhdagi topicniki emas. Telegram'da topicni ochib, «Copy link» orqali havolasini oling.")
+    return back("/ulanishlar#telegram", ok="Javobsiz savollar endi shu topicga tushadi.")
 
 
 @app.post("/telegram/namuna")

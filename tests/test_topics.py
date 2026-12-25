@@ -98,8 +98,9 @@ def test_agent_routes_each_kind(setup):  # noqa: F811
     run(a.ask_owner(profile, "Manzil qayerda?", None, conv))
     run(a._handoff(profile, conv, "so'radi", "operator kerak"))
     run(a.alert(profile, "token", "ishlamayapti"))
-    own = f"p{setup['books']}"
-    assert tg.topics_used == [own, own, own, "tizim"]  # umumiy guruh: profilning hamma ishi o'z topigida
+    # umumiy guruh: profil topigida faqat lidlar, mijozga javob kutayotganlar bitta umumiy topicda
+    assert tg.topics_used == [f"p{setup['books']}", "savol", "savol", "tizim"]
+    assert a.topic(profile.account, "izoh") == "tizim"
 
 
 def test_own_group_gets_default_topics(setup):  # noqa: F811
@@ -112,7 +113,7 @@ def test_own_group_gets_default_topics(setup):  # noqa: F811
                                               "chat": {"id": -100777, "title": "Kitob", "type": "supergroup"}}}, set()))
     assert tg.setups == ["-100777"] and db.get_account(books)["tg_topic"] == ""
     assert list(a.topic_plan("-100777")) == list(TOPICS)
-    assert list(a.topic_plan("-100main")) == [f"p{kids}", "tizim"]
+    assert list(a.topic_plan("-100main")) == [f"p{kids}", "savol", "tizim"]
     assert a.topic(db.get_account(books), "lid") == "lid"
 
 
@@ -120,8 +121,8 @@ def test_profile_can_be_attached_to_another_topic_or_to_types(setup):  # noqa: F
     a, db = setup["agent"], setup["db"]
     books, kids = setup["books"], setup["kids"]
     db.update_account(kids, tg_chat_id="", tg_topic=f"p{books}")
-    assert a.topic(db.get_account(kids), "savol") == f"p{books}" and a.topic(db.get_account(kids), "tizim") == "tizim"
-    assert list(a.topic_plan("-100main")) == [f"p{books}", "tizim"]
+    assert a.topic(db.get_account(kids), "lid") == f"p{books}" and a.topic(db.get_account(kids), "savol") == "savol" and a.topic(db.get_account(kids), "tizim") == "tizim"
+    assert list(a.topic_plan("-100main")) == [f"p{books}", "savol", "tizim"]
     db.update_account(kids, tg_topic="tur")
     assert a.topic(db.get_account(kids), "izoh") == "izoh"
     assert list(a.topic_plan("-100main")) == [f"p{books}", *TOPICS]
@@ -145,7 +146,7 @@ def test_unsent_lead_and_handoff_keep_their_topic_on_retry(setup):  # noqa: F811
     db.add_outbox(setup["books"], "operator kerak", None)
     run(a.retry_unsent_leads())
     run(a.flush_outbox())
-    assert tg.topics_used == [f"p{setup['books']}"] * 2
+    assert tg.topics_used == [f"p{setup['books']}", "savol"]
 
 
 def test_command_is_answered_in_the_topic_it_was_asked(setup):  # noqa: F811
@@ -191,7 +192,7 @@ def test_panel_creates_topics_and_explains_problem(two, monkeypatch):  # noqa: F
     assert "yoqilmagan" in client.get("/ulanishlar").text  # sabab qadamning o'zida ham turadi
     g.forum = True
     assert "Topiclar tayyor" in client.post("/telegram/topiclar").text
-    assert len(g.threads) == len(main.db.list_accounts()) + 1  # har profilga bitta + Tizim
+    assert len(g.threads) == len(main.db.list_accounts()) + 2  # har profilga bitta + Javobsiz savollar + Tizim
     main.db.kv_set("tg_bot_username", "SotuvBot")
     assert "admin=manage_topics" in client.get("/telegram/ulash", follow_redirects=False).headers["location"]
 
@@ -233,3 +234,20 @@ def test_button_finds_group_that_was_already_upgraded():
     assert run(t2.send("lid", topic="lid")) and new.sent == [(TOPICS["lid"][0], "lid")]
     assert run(t.setup_topics()) == "" and seen == [("-100main", "-100999")]
     assert len(t.topics()) == len(TOPICS) and t.resolve() == "-100999"
+
+
+def test_owner_picks_existing_topic_for_questions(two, monkeypatch):  # noqa: F811
+    """Egasi topicni Telegram'da o'zi ochgan: havolasini qo'ysa, savollar yangi topicga emas, o'shanga tushadi."""
+    main, client, (a, _) = two
+    g = Group()
+    live(main, monkeypatch, g)
+    monkeypatch.setattr(main.env, "telegram_chat_id", "-1005665")
+    monkeypatch.setattr(main.tg, "default_chat_id", "-1005665")
+    g.threads[149] = "Javobsiz savollar"
+    page = client.post("/telegram/savol-topigi", data={"havola": " https://t.me/c/5665/149 "}).text
+    assert "Javobsiz savollar endi shu topicga tushadi" in page and 'value="https://t.me/c/5665/149"' in page
+    run(main.agent.ask_owner(main.agent.profiles[a], "Muqovasi qattiqmi?", None, None))
+    assert g.sent[-1][0] == "Javobsiz savollar" and "Muqovasi" in g.sent[-1][1]
+    for bad in ("https://t.me/c/999/149", "salom", "https://t.me/c/5665/40x"):  # boshqa guruh yoki xato havola
+        assert "Havola" in client.post("/telegram/savol-topigi", data={"havola": bad}).text
+    assert main.tg.topics()["savol"] == 149

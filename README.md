@@ -65,7 +65,7 @@ Jadval ustunlari: `nomi, kategoriya, narx, narx_izoh, tavsif, variantlar, mavjud
    Import qiluvchi istalgan saytda ishlaydi. Avval sahifadagi standart mahsulot ma'lumotini (JSON-LD), keyin meta teglarni va sahifa tuzilishini o'qiydi. Tuzilishi notanish saytda mahsulotni Claude sahifa matnidan o'qib ajratib oladi.
 
 ### Xotira
-Agent bilmagan savol Telegram guruhga keladi. Siz o'sha xabarga **Reply** qilib javob yozasiz. Shundan keyin:
+Agent bilmagan savol Telegram guruhning «Javobsiz savollar» topigiga keladi (profil topiclarida faqat lidlar turadi). Siz o'sha xabarga **Reply** qilib javob yozasiz. Shundan keyin:
 - javob xotiraga saqlanadi. Savol mahsulotga tegishli bo'lsa, javob shu mahsulotga bog'lanadi;
 - shu savolni bergan **barcha kutayotgan mijozlarga** javob darhol yuboriladi (oxirgi 24 soat ichida yozganlarga);
 - keyingi safar shu savol kelsa, agent o'zi javob beradi.

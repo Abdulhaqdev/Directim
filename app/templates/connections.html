@@ -52,11 +52,11 @@
       {% if setup.telegram_bot and setup.telegram_group and not topics_ready %}<form method="post" action="/telegram/topiclar" style="margin-top:12px"><button class="btn sm">Topiclarni ochish</button></form>{% endif %}
     </div></div>
     <div class="todo" style="align-items:flex-start"><span class="todo-mark">4</span><div class="b"><div class="strong">Profillarni biriktiring</div>
-      <div class="sub">Umumiy guruhda har profil o'z topigiga yozadi. Profilga alohida guruh ulasangiz, u yerda standart topiclar o'zi ochiladi.</div>
+      <div class="sub">Umumiy guruhda har profilning lidlari o'z topigiga tushadi. Profilga alohida guruh ulasangiz, u yerda standart topiclar o'zi ochiladi.</div>
       <form method="post" action="/telegram/biriktir">
         <div class="stack" style="margin-top:12px;gap:8px">{% for r in tg_rows %}<div class="item-box tg-row">
           <div><div class="strong">{{ r.name }}</div><div class="small muted">{% if r.own_group %}alohida guruh{% else %}umumiy guruh{% endif %}{% if r.ready %}, topiclari ochilgan{% elif setup.telegram_group %}, topiclari hali ochilmagan{% endif %}</div></div>
-          <select name="topic_{{ r.id }}" aria-label="{{ r.name }} xabarlari qaysi topicka tushadi">
+          <select name="topic_{{ r.id }}" aria-label="{{ r.name }} lidlari qaysi topicka tushadi">
             {% for key in r.options %}<option value="{{ key }}" {{ 'selected' if r.choice == key }}>{{ topic_names[key] }}</option>{% endfor %}
             <option value="tur" {{ 'selected' if r.choice == 'tur' }}>Turi bo'yicha (standart topiclar)</option></select>
           {% if r.own_group %}<button class="btn sm ghost" name="asosiyga" value="{{ r.id }}">Umumiy guruhga qaytarish</button>
@@ -65,9 +65,13 @@
         </div>{% endfor %}</div>
         {% if setup.telegram_bot and setup.telegram_group %}<button class="btn sm" style="margin-top:12px">Saqlash</button>{% endif %}
       </form>
+      {% if setup.telegram_bot and setup.telegram_group %}<form method="post" action="/telegram/savol-topigi" style="margin-top:16px">
+        <label for="savol-topigi" class="strong">Javobsiz savollar topigi</label>
+        <div class="sub">AI bilmagan savollar va operator so'ragan mijozlar shu topicka tushadi. Boshqa topicni tanlash uchun Telegram'dan uning havolasini qo'ying.</div>
+        <div class="row nowrap" style="margin-top:10px"><input id="savol-topigi" type="text" name="havola" value="{{ savol_topigi }}" placeholder="https://t.me/c/…" required><button class="btn sm">Saqlash</button></div></form>{% endif %}
       <details style="margin-top:14px"><summary>Standart topiclarga nima tushadi</summary>
         <dl class="topic-list">{% for key, (name, color, about) in topics.items() %}<div><dt>{{ name }}</dt><dd>{{ about }}</dd></div>{% endfor %}</dl>
-        <p class="small muted" style="margin-top:8px">Profil o'z topigiga biriktirilsa, lid, savol, operator va izoh xabarlari bitta topicka tushadi. Xato va hisobotlar doim «Tizim» da.</p></details>
+        <p class="small muted" style="margin-top:8px">Profil o'z topigiga biriktirilsa, u yerga faqat lidlar tushadi. Savol va operator xabarlari «Javobsiz savollar» ga, salbiy izoh, xato va hisobotlar «Tizim» ga boradi.</p></details>
     </div></div>
   </div>
   <p class="small muted" style="margin-top:16px">Guruhdagi buyruqlar: <code>/holat</code> oxirgi 24 soat natijasi, <code>/savollar</code> javob kutayotgan savollar.</p>

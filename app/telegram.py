@@ -41,10 +41,12 @@ def _markup(buttons: Buttons | None) -> dict | None:
 TOPICS: dict[str, tuple[str, int, str]] = {
     "lid": ("🟢 Lidlar", 0x8EEE98, "Raqam qoldirgan mijozlar. «CPA saytga yubordim» tugmasi bilan."),
     "operator": ("🙋 Operator kerak", 0xFB6F5F, "Mijoz odam bilan gaplashmoqchi. «AI davom etsin» tugmasi bilan."),
-    "savol": ("❓ Savollar", 0xFFD67E, "AI javobini bilmagan savollar. Reply qilib javob yozasiz."),
+    "savol": ("❓ Javobsiz savollar", 0xFFD67E, "AI javobini bilmagan savollar. Reply qilib javob yozasiz."),
     "izoh": ("🛡 Salbiy izohlar", 0xCB86DB, "Haqorat va spam izohlar. «Qayta ochish» tugmasi bilan."),
     "tizim": ("⚠️ Tizim", 0x6FB9F0, "Xatolar va hisobotlar, masalan Instagram tokeni ishlamay qolsa."),
 }
+# Profil o'z topigiga biriktirilganda u yerga faqat lidlar tushadi, qolgan turlar guruhning umumiy topiclariga
+SHARED = {"savol": "savol", "operator": "savol", "izoh": "tizim", "tizim": "tizim"}
 TOPIC_COLORS = (0x6FB9F0, 0x8EEE98, 0xFFD67E, 0xCB86DB, 0xFF93B2, 0xFB6F5F)
 TOPIC_RETRY = 600  # soniya: topiclarni ochib bo'lmasa, shuncha vaqtdan keyin yana urinamiz
 
@@ -92,6 +94,19 @@ class Telegram:
 
     def _save_topics(self, chat: str, topics: dict[str, int]) -> None:
         self.store.kv_set(f"tg_topics:{chat}", json.dumps(topics))
+
+    def use_topic(self, key: str, link: str) -> bool:
+        """Egasi Telegram'da o'zi ochgan topicni biriktiradi (topic havolasi: https://t.me/c/<guruh>/<topic>). False — havola bu guruhniki emas."""
+        chat = self.resolve()
+        found = re.fullmatch(r"(?:https?://)?t\.me/c/(\d+)/(\d+)(?:/\d+)?/?(?:\?\S*)?", link.strip())
+        if not self.store or not found or f"-100{found[1]}" != chat:
+            return False
+        self._save_topics(chat, {**self.topics(chat), key: int(found[2])})
+        return True
+
+    def topic_link(self, key: str) -> str:
+        chat, thread = self.resolve(), self.topics().get(key)
+        return f"https://t.me/c/{chat[4:]}/{thread}" if thread and chat.startswith("-100") else ""
 
     async def setup_topics(self, chat_id: str | None = None) -> str:
         """Yetishmayotgan topiclarni ochadi. Muammo bo'lsa egasiga tushunarli matn qaytaradi, hammasi joyida bo'lsa — ""."""
