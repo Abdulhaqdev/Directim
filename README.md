@@ -9,7 +9,8 @@ Raqam qoldirgan har bir mijoz uchun guruhga bitta xabar keladi: mahsulot havolas
 - **Mahsulot** avval mijoz bosgan reklama yoki postdan, bo'lmasa suhbatdan olinadi. Aniqroq chiqishi uchun mahsulot sahifasida unga tegishli postlarni belgilang. Havola chiqishi uchun mahsulotning sayt manzili kiritilgan bo'lishi kerak («Oqimlar» sahifasidagi raqam).
 - **Holat** xabarning o'zida yangilanadi: `JAVOB KERAK` (oxirgi xabarga 2 daqiqada javob ketmagan), `Chatbot javob berdi`, `Operator javob berdi`, `Suhbat tugadi`.
 - **Eslatma.** Mijoz liddan keyin yana yozib javobsiz qolsa, lid xabariga reply bo'lib bitta eslatma keladi. Keyingisi faqat javob berilgandan so'ng yana tashlab qo'yilsa keladi.
-- **«CPA saytga yubordim»** tugmasini kontaktni CPA saytga kiritgan admin bosadi. Tugma hammada yo'qoladi. Shu raqam bilan yangi lid kelsa, xabarda ogohlantirish chiqadi.
+- **«Shoxmarket'ga yuborish»** lidni bir bosishda mahsulot oqimiga jo'natadi (oqim va API kalit kiritilgan bo'lsa). **«Tekshirib yuborish»** suhbatni ochadi: mahsulot, ism va raqamni to'g'rilab yuborasiz.
+- **«Qo'lda kiritdim»** (oqimsiz mahsulotda «CPA saytga yubordim») tugmasini kontaktni CPA saytga o'zi kiritgan admin bosadi. Tugmalar hammada yo'qoladi. Shu raqam bilan yangi lid kelsa, xabarda ogohlantirish chiqadi.
 
 ## Qanday ishlaydi
 

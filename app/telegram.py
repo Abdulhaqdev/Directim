@@ -1,4 +1,4 @@
-"""Telegram: lidlar, savollar, ogohlantirishlar — tugmalar bilan (CPA saytga yubordim, Kerak emas/Keyinroq, Qayta ochish)."""
+"""Telegram: lidlar, savollar, ogohlantirishlar — tugmalar bilan (Shoxmarket'ga yuborish, CPA saytga yubordim, Kerak emas/Keyinroq, Qayta ochish)."""
 from __future__ import annotations
 
 import html
@@ -37,9 +37,13 @@ def _markup(buttons: Buttons | None) -> dict | None:
     return {"inline_keyboard": rows}
 
 
+def _preview(url: str | None) -> dict:
+    return {"url": url, "prefer_small_media": True} if url else {"is_disabled": True}
+
+
 # Standart topiclar (alohida guruh yoki «turi bo'yicha» tanlangan profil): nomi, belgisi rangi (Telegram faqat 6 ta rangga ruxsat beradi), nima kelishi
 TOPICS: dict[str, tuple[str, int, str]] = {
-    "lid": ("🟢 Lidlar", 0x8EEE98, "Raqam qoldirgan mijozlar. «CPA saytga yubordim» tugmasi bilan."),
+    "lid": ("🟢 Lidlar", 0x8EEE98, "Raqam qoldirgan mijozlar. CPA saytga yuborish tugmasi bilan."),
     "operator": ("🙋 Operator kerak", 0xFB6F5F, "Mijoz odam bilan gaplashmoqchi. «AI davom etsin» tugmasi bilan."),
     "savol": ("❓ Javobsiz savollar", 0xFFD67E, "AI javobini bilmagan savollar. Reply qilib javob yozasiz."),
     "izoh": ("🛡 Salbiy izohlar", 0xCB86DB, "Haqorat va spam izohlar. «Qayta ochish» tugmasi bilan."),
@@ -172,8 +176,9 @@ class Telegram:
             self.on_migrate(old, new)
 
     async def send(self, text: str, chat_id: str | None = None, reply_to: int | None = None,
-                   buttons: Buttons | None = None, topic: str | None = None, thread: int | None = None) -> int | None:
-        """Xabar yuboradi, Telegram message_id qaytaradi (xato bo'lsa None).
+                   buttons: Buttons | None = None, topic: str | None = None, thread: int | None = None,
+                   preview: str | None = None) -> int | None:
+        """Xabar yuboradi, Telegram message_id qaytaradi (xato bo'lsa None). preview — tagida ko'rinishi chiqadigan havola.
         topic — self.plan() dagi kalit. Topic bo'lmasa, o'chirilgan yoki yopilgan bo'lsa, xabar umumiy oqimga ketadi: lid yo'qolmasin."""
         chat = self.resolve(chat_id)
         if not self.ready(chat_id):
@@ -182,7 +187,7 @@ class Telegram:
                 self._warned = True
             return None
         self._warned = False
-        body = {"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+        body = {"chat_id": chat, "text": text, "parse_mode": "HTML", "link_preview_options": _preview(preview)}
         if len(text) > 4000:
             # HTML tegini yarmidan kesib qo'ymaslik uchun oddiy matnga o'tamiz
             body["text"] = html.unescape(re.sub(r"<[^>]+>", "", text))[:4000]
@@ -220,15 +225,16 @@ class Telegram:
             return None
         return None
 
-    async def edit(self, chat_id: str, message_id: int, text: str, buttons: Buttons | None = None) -> bool:
+    async def edit(self, chat_id: str, message_id: int, text: str, buttons: Buttons | None = None, preview: str | None = None) -> bool:
         """False — keyinroq qayta urinish kerak (aloqa yoki limit). Matn o'zgarmagan yoki xabar o'chirilgan bo'lsa urinish foydasiz — True."""
         body = {"chat_id": chat_id, "message_id": message_id, "text": text[:4000], "parse_mode": "HTML",
-                "disable_web_page_preview": True, "reply_markup": _markup(buttons) or {"inline_keyboard": []}}
+                "link_preview_options": _preview(preview), "reply_markup": _markup(buttons) or {"inline_keyboard": []}}
         res = await self._call("editMessageText", body)
         return bool(res.get("ok")) or res.get("error_code") in (400, 403)
 
-    async def answer_callback(self, callback_id: str, text: str = "") -> None:
-        await self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:190]})
+    async def answer_callback(self, callback_id: str, text: str = "", alert: bool = False) -> None:
+        """alert — o'zi yo'qolib ketmaydigan oyna: admin xato sababini o'qib ulgurishi uchun."""
+        await self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:190], "show_alert": alert})
 
     async def get_me(self) -> dict:
         return (await self._call("getMe", {})).get("result") or {}
@@ -299,8 +305,8 @@ def _panel_line(conv_id: str | None) -> list[str]:
 
 
 def lead_message(conv_id: str | None, phone: str | None, name: str | None, product: str | None, url: str | None, status: str,
-                 duplicate: bool = False, cpa_sent: bool = False) -> str:
-    """Lid xabari. duplicate — raqam avval boshqa lid bilan CPA saytga ketgan, cpa_sent — shu lidning o'zi yuborilgan."""
+                 duplicate: bool = False, note: str = "") -> str:
+    """Lid xabari. duplicate — raqam avval boshqa lid bilan CPA saytga ketgan, note — shu lidning o'zi yuborilgani yoki yuborilmagani."""
     lines = [esc(url)] if url else []
     lines += [f"Mahsulot: {esc(_short(product or UNKNOWN, 200))}",
               f"Ism: <code>{esc(_short(name, 100))}</code>" if name else f"Ism: {UNKNOWN}",
@@ -309,13 +315,22 @@ def lead_message(conv_id: str | None, phone: str | None, name: str | None, produ
     lines += _panel_line(conv_id)
     if duplicate:
         lines += ["", "DIQQAT: bu raqam avval CPA saytga yuborilgan"]
-    if cpa_sent:
-        lines += ["", "CPA SAYTGA YUBORILDI. Ism va telefon tasdiqlandi"]
+    if note:
+        lines += ["", html.escape(note, quote=False)]
     return "\n".join(lines)
 
 
-def lead_buttons(lead_id: int) -> Buttons:
-    return [[("CPA saytga yubordim", f"cpa:{lead_id}")]]
+CPA_BY_HAND = "CPA SAYTGA YUBORILDI. Ism va telefon tasdiqlandi"
+
+
+def lead_buttons(lead_id: int, conv_id: str | None = None, site: str | None = None, unsure: bool = False) -> Buttons:
+    """site — mahsulot shu CPA saytga bog'langan va oqimi bor: bir bosishda yuboriladi. unsure — oldingi yuborishga javob kelmagan."""
+    check = [(text, f"{PANEL_URL}/dialog/{quote(str(conv_id))}?yubor=1") for text in ["Tekshirib yuborish" if site else "Oqim tanlab yuborish"]
+             if conv_id and PANEL_URL.startswith("https://")]  # Telegram boshqa manzilli tugmani qabul qilmaydi
+    if not site:
+        return [row for row in (check, [("CPA saytga yubordim", f"cpa:{lead_id}")]) if row]
+    send = ("Qayta yuborish", f"yubor:{lead_id}:q") if unsure else (f"{site}'ga yuborish", f"yubor:{lead_id}")
+    return [[send], [*check, ("Qo'lda kiritdim", f"cpa:{lead_id}")]]
 
 
 def lead_reminder(conv_id: str | None, name: str | None, text: str) -> str:

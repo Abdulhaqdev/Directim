@@ -70,6 +70,13 @@
       {% if conv.reply_due and active %}<div class="time-sep">AI javob tayyorlamoqda</div>{% endif %}
     </div>
 
+    <div data-live="cpa">{% if lead %}{% set sent = lead.cpa_at %}
+    <div class="cpa-bar{{ ' warn' if cpa_note and not sent }}">
+      <div class="grow"><div class="strong ellipsis">{{ cpa_product.name if cpa_product else (lead.data.interest or 'Mahsulot tanlanmagan') }}</div>
+        <div class="small muted num">{% if cpa_note %}{{ cpa_note }}{% else %}{{ lead.phone }}{% if cpa_product %}, <a class="link" href="{{ cpa_product.link }}" target="_blank" rel="noopener noreferrer">{{ cpa_product.link.replace('https://', '') }}{{ icon('external', 'sm') }}</a>{% endif %}{% endif %}</div></div>
+      <button type="button" class="btn sm {{ 'ghost' if sent }}" data-cpa-open data-lid="{{ lead.id }}" data-ism="{{ lead_name }}" data-telefon="{{ lead.phone }}" data-mahsulot="{{ '' if sent or not cpa_product else cpa_product.id }}" data-qayta="{{ 1 if cpa_unsure }}">{{ icon('bag') }}<span>{% if sent %}Yana yuborish{% elif cpa_unsure %}Qayta yuborish{% elif cpa_product %}{{ cpa_product.site.name }}'ga yuborish{% else %}Oqim tanlab yuborish{% endif %}</span></button>
+    </div>{% endif %}</div>
+
     {% if can_write %}
     <form method="post" action="/dialog/{{ conv.id|urlencode }}/yuborish" class="composer" data-live-form data-bubble="operator">
       <textarea name="matn" rows="1" required placeholder="{{ ('@' ~ cur.ig_username) if cur.ig_username else cur.name }} nomidan yozing" aria-label="Xabar matni" data-enter-send></textarea>
@@ -99,5 +106,20 @@
   <section class="talk none">{{ empty('chat', 'Suhbatni tanlang', "Chapdagi ro'yxatdan mijozni bosing: yozishma va mijoz ma'lumoti shu yerda ochiladi.") }}</section>
   {% endif %}
 </div>
+{% if conv and lead %}<dialog class="sheet" id="cpa-oyna" aria-labelledby="cpa-oyna-h">
+  <form method="post" action="/dialog/{{ conv.id|urlencode }}/cpa" data-cpa-form>
+    <div class="sheet-head"><h2 id="cpa-oyna-h">CPA saytga yuborish</h2><button type="button" class="btn quiet icon" data-sheet-close aria-label="Yopish">{{ icon('x') }}</button></div>
+    <input type="hidden" name="lid"><input type="hidden" name="qayta">
+    {% if cpa_choices %}
+    <label class="field"><span>Mahsulot va oqim</span><select name="mahsulot" required><option value="">Tanlang</option>
+      {% for p in cpa_choices %}<option value="{{ p.id }}" data-link="{{ p.link }}" data-site="{{ p.site.name }}"{% if not p.ready %} data-nokey="1"{% endif %}>{{ p.name }} ({{ p.site.name }})</option>{% endfor %}</select>
+      <a class="link small" data-cpa-link href="#" target="_blank" rel="noopener noreferrer" hidden></a></label>
+    <label class="field"><span>Ism</span><input type="text" name="ism" required maxlength="100" autocomplete="off"></label>
+    <label class="field"><span>Telefon</span><input type="text" inputmode="tel" name="telefon" required autocomplete="off"></label>
+    <div class="alert warn" data-cpa-again hidden>{{ icon('info') }}<div>Oldingi yuborishga javob kelmagan. Avval saytning panelida bu raqam bor-yo'qligini tekshiring.</div></div>
+    <div class="alert warn" data-cpa-nokey hidden>{{ icon('info') }}<div>Bu saytning API kaliti kiritilmagan. <a class="strong" href="/ulanishlar#cpa">Kalitni kiritish</a></div></div>
+    <button class="btn" data-cpa-send>{{ icon('send') }}<span>Yuborish</span></button>
+    {% else %}<p class="muted">Bu profilda oqimi kiritilgan mahsulot yo'q.</p><a class="btn" href="/oqimlar">Oqimlarni kiritish</a>{% endif %}
+  </form></dialog>{% endif %}
 {% if conv %}<dialog class="zoom" id="rasm" aria-label="Rasm"><button type="button" class="btn icon round" data-zoom-close aria-label="Yopish">{{ icon('x') }}</button><img alt="Kattalashtirilgan rasm"></dialog>{% endif %}
 {% endblock %}

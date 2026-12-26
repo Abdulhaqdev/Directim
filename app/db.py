@@ -917,10 +917,16 @@ class DB:
     def set_lead_data(self, lead_id: int, data: dict) -> None:
         self._exec("UPDATE leads SET data=? WHERE id=?", (json.dumps(data, ensure_ascii=False), lead_id))
 
+    def correct_lead(self, lead: dict, phone: str, data: dict) -> None:
+        """Admin yuborishdan oldin tuzatgan raqam, ism yoki mahsulot. Suhbatdagi raqam ham almashadi: keyingi xabar eskisini qaytarmasin."""
+        self._exec("UPDATE leads SET phone=?, data=? WHERE id=?", (phone, json.dumps(data, ensure_ascii=False), lead["id"]))
+        if phone != lead["phone"] and self.last_lead(lead["conv_id"])["id"] == lead["id"]:
+            self._exec("UPDATE conversations SET phone=? WHERE id=?", (phone, lead["conv_id"]))
+
     def set_lead_reminded(self, lead_id: int, message_id: int) -> None:
         self._exec("UPDATE leads SET reminded_msg=? WHERE id=?", (message_id, lead_id))
 
-    # --- CPA saytga qo'lda kiritilgan lidlar ---
+    # --- CPA saytga yuborilgan yoki qo'lda kiritilgan lidlar ---
     def mark_cpa(self, lead_id: int, by: str) -> bool:
         """Faqat birinchi bosgan odam uchun True."""
         return self._exec("UPDATE leads SET cpa_at=?, cpa_by=?, cpa_phone=phone WHERE id=? AND cpa_at IS NULL", (iso(), by, lead_id)).rowcount == 1

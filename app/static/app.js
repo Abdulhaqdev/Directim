@@ -187,6 +187,37 @@
     else if (box.open && e.target.tagName !== "IMG") box.close();
   });
 
+  // 8c) CPA saytga yuborish oynasi: lid ma'lumoti tugmadan olinadi (tugma jonli yangilanadi, oyna ichidagi tahrir esa buzilmaydi)
+  var sheet = document.getElementById("cpa-oyna"), cpaForm = sheet && sheet.querySelector("form");
+  function showStream() {
+    var sel = cpaForm.elements.mahsulot, opt = sel && sel.selectedOptions[0], a = cpaForm.querySelector("[data-cpa-link]");
+    if (!sel) return;
+    var link = opt && opt.dataset.link, nokey = !!(opt && opt.dataset.nokey);
+    a.hidden = !link;
+    if (link) { a.href = link; a.textContent = link.replace("https://", ""); }
+    cpaForm.querySelector("[data-cpa-nokey]").hidden = !nokey;
+    cpaForm.querySelector("[data-cpa-send]").disabled = nokey;
+    cpaForm.querySelector("[data-cpa-send] span").textContent = opt && opt.dataset.site ? opt.dataset.site + "'ga yuborish" : "Yuborish";
+  }
+  function openSheet(btn) {
+    ["lid", "qayta", "ism", "telefon", "mahsulot"].forEach(function (n) { if (cpaForm.elements[n]) cpaForm.elements[n].value = btn.dataset[n] || ""; });
+    var again = cpaForm.querySelector("[data-cpa-again]"); if (again) again.hidden = !btn.dataset.qayta;
+    showStream(); sheet.showModal();
+  }
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-cpa-open]");
+    if (btn && !sheet) window.location.search = "?yubor=1";  // lid sahifa ochiq turganda kelgan
+    else if (btn) openSheet(btn);
+    else if (sheet && (e.target === sheet || e.target.closest("[data-sheet-close]"))) sheet.close();
+  });
+  if (sheet) {
+    sheet.addEventListener("change", showStream);
+    if (/[?&]yubor=1/.test(window.location.search)) {
+      history.replaceState(null, "", window.location.pathname);
+      openSheet(document.querySelector("[data-cpa-open]"));
+    }
+  }
+
   // 9) Saqlanmagan o'zgarishlar yo'qolib ketmasin
   var dirty = null;
   document.querySelectorAll("form[data-guard]").forEach(function (f) {

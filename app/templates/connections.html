@@ -103,7 +103,7 @@
 </section>
 
 <section class="card" id="cpa" aria-labelledby="cpa-h">
-  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('bag') }}</span><div><h2 id="cpa-h">CPA saytlar</h2><p class="sub">Mahsulotlar kalitsiz ham ulanadi. Kalit faqat lidni avtomatik yuborish uchun, u hozir ishlatilmaydi: kontaktni CPA saytga admin o'zi kiritadi.</p></div></div></div>
+  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('bag') }}</span><div><h2 id="cpa-h">CPA saytlar</h2><p class="sub">Kalit lidni «Yuborish» tugmasi bilan saytga jo'natish uchun kerak. Lid o'zi ketmaydi, faqat admin tugmani bosganda yuboriladi.</p></div></div></div>
   <div class="stack" style="gap:14px">{% for s in cpa_sites %}{% set key = cpa_key(s.key) %}
     <form method="post" action="/ulanishlar">
       <div class="row" style="margin-bottom:6px"><label class="strong" for="k-{{ s.key }}">{{ s.name }}</label>{% if key %}<span class="badge ok">kalit kiritilgan</span>{% endif %}</div>

@@ -75,7 +75,7 @@ def test_card_looks_exactly_like_the_sample(s):
                     "Holat: Chatbot javob berdi\n"
                     f'Suhbat: <a href="https://panel.uz/dialog/{s["books"]}%3Aali">Panelda ochish</a>')
     lead = s["db"].list_leads()[0]
-    assert buttons == [[("CPA saytga yubordim", f"cpa:{lead['id']}")]]
+    assert buttons == [[("Oqim tanlab yuborish", f"https://panel.uz/dialog/{s['books']}%3Aali?yubor=1")], [("CPA saytga yubordim", f"cpa:{lead['id']}")]]
     assert len(s["tg"].sent) == 1 and not getattr(s["tg"], "edits", [])  # bitta xabar, ortiqcha tahrirsiz
 
 
@@ -417,7 +417,7 @@ def test_buttons_on_old_messages_still_work(s):
     n = s["db"].list_leads()[0]["id"]
     press(s, f"lead:sold:{n}")
     assert s["db"].get_lead(n)["status"] == "sotildi" and s["tg"].toasts[-1] == "Belgilandi ✓"
-    assert "Sotildi" not in card(s)[0] and card(s)[1] == [[("CPA saytga yubordim", f"cpa:{n}")]]
+    assert "Sotildi" not in card(s)[0] and card(s)[1][-1] == [("CPA saytga yubordim", f"cpa:{n}")]
 
 
 def test_edit_tells_whether_to_try_again():
@@ -526,3 +526,17 @@ def test_phone_is_not_lost_when_reply_is_no_longer_possible(s):
     s["db"].update_conv(conv_key(s["books"], "ali"), reply_due=iso(parse_iso("2026-01-01T00:00:00+00:00")))
     run(s["agent"].retry_replies())
     assert leads(s) == [(PHONE, 1)]
+
+
+def test_link_preview_is_shown_only_when_asked():
+    seen, t = [], tgfmt.Telegram("TOKEN", "-1")
+
+    def server(r):
+        seen.append(__import__("json").loads(r.content))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+    t.http = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    run(t.send("a", preview="https://shoxmarket.uz/link/x"))
+    run(t.edit("-1", 1, "a", preview="https://shoxmarket.uz/link/x"))
+    run(t.send("b"))
+    assert [b["link_preview_options"].get("url") for b in seen] == ["https://shoxmarket.uz/link/x"] * 2 + [None]
+    assert seen[2]["link_preview_options"]["is_disabled"] and "disable_web_page_preview" not in seen[0]

@@ -3,7 +3,7 @@
 {% block body %}
 <a class="back" href="/mahsulotlar">{{ icon('arrow-left', 'sm') }}Mahsulotlar</a>
 <header class="page-head"><div><h1>CPA oqimlari</h1><p class="num">{{ ready }} ta mahsulot yuborishga tayyor. Bu oqimlar hamma profil uchun umumiy. Profil sahifasida mahsulotga alohida oqim yozilsa, o'sha profilning lidi unga ketadi.</p></div></header>
-<div class="alert info">{{ icon('info') }}<div>Lid CPA saytga avtomatik ketmaydi: kontaktni admin o'zi kiritadi. Raqam kiritilgan mahsulotning havolasi Telegram'dagi lid xabarida chiqadi.</div></div>
+<div class="alert info">{{ icon('info') }}<div>Oqim havolasi Telegram'dagi lid xabarida chiqadi. Lidni Telegram'dagi yoki suhbatdagi «Yuborish» tugmasi bilan jo'natasiz, buning uchun sayt <a class="strong" href="/ulanishlar#cpa">API kaliti</a> kerak.</div></div>
 {% if rows %}
 <form method="post" action="/oqimlar" data-guard>
 <section class="card flush" aria-label="Mahsulotlar va oqimlar">
@@ -13,7 +13,7 @@
     <div class="s-name"><a class="strong" href="/mahsulot/{{ p.id }}">{{ p.name }}</a><div class="small muted num">{{ p.category }}{% if p.price %}, {{ '{:,}'.format(p.price).replace(',', ' ') }} so'm{% endif %}</div>{% if p.own %}<div class="small muted">Alohida oqim: {{ p.own|join(', ') }}</div>{% endif %}</div>
     <select name="sayt_{{ p.id }}" aria-label="{{ p.name }}: CPA sayt">{% for s in cpa_sites %}<option value="{{ s.key }}" {{ 'selected' if s.key == p.site.key }}>{{ s.name }}</option>{% endfor %}</select>
     <input type="text" name="raqam_{{ p.id }}" value="{{ p.offer or '' }}" placeholder="Raqami" aria-label="{{ p.name }}: saytdagi raqami yoki havolasi" autocomplete="off">
-    <input type="text" name="oqim_{{ p.id }}" value="{{ p.stream or '' }}" placeholder="Oqim kaliti" aria-label="{{ p.name }}: oqim kaliti" autocomplete="off" spellcheck="false">
+    <input type="text" name="oqim_{{ p.id }}" value="{{ p.stream or '' }}" placeholder="Oqim havolasi yoki kaliti" aria-label="{{ p.name }}: oqim kaliti" autocomplete="off" spellcheck="false">
     <div class="s-state">{% if not p.problem %}<span class="badge ok">tayyor</span>{% elif not p.offer %}<span class="badge">bog'lanmagan</span>{% elif not p.in_stock %}<span class="badge warn">tugagan</span>{% else %}<span class="badge info">oqim kerak</span>{% endif %}</div>
   </div>
   {% endfor %}

@@ -29,7 +29,7 @@ from .db import DB, conv_key, iso
 from . import instagram as iglib
 from .instagram import Instagram, verify_signature
 from .jobs import Job, run_job
-from .logic import Agent
+from .logic import Agent, extract_phone
 from .market import PICKED, SITES, Market, SiteDown, offer_id, parse_link, problem, site_of
 from .spend import Spend
 from .settings import CONFIG_DIR, ROOT, default_settings_yaml, env, validate_yaml_dict
@@ -115,6 +115,7 @@ agent = Agent(db, tg, ai, make_ig, env.reply_debounce_seconds)
 agent.media_dir = Path(env.db_path).resolve().parent / "media"
 agent.spend = spend
 market = Market(db, lambda key: getattr(env, f"{key}_api_key"))
+agent.market = market
 control = ControlAgent(db, agent, tg, telegram_chat=lambda: env.telegram_chat_id)
 
 
@@ -625,10 +626,11 @@ async def telegram_samples(_: str = Depends(admin)):
         return [[(a, "demo:1"), (b, "demo:2")]]
 
     problem = await tg.setup_topics(env.telegram_chat_id)
-    ok = 0
+    ok, sample = 0, "https://shoxmarket.uz/product/27"
     ok += bool(await tg.send("🧪 <b>Namuna xabarlar</b> — guruhda nima kelishini ko'rsatadi. Tugmalarni bosib ko'ring.", env.telegram_chat_id))
-    ok += bool(await tg.send(tgfmt.lead_message(None, "+998901234567", "Malika", "Saodat asri", "https://shoxmarket.uz/product/27", leadcard.CHATBOT),
-                             env.telegram_chat_id, buttons=[[("CPA saytga yubordim", "demo:1")]], topic=agent.topic(acc, "lid")))
+    ok += bool(await tg.send(tgfmt.lead_message(None, "+998901234567", "Malika", "Saodat asri", sample, leadcard.CHATBOT),
+                             env.telegram_chat_id, buttons=[[("Shoxmarket'ga yuborish", "demo:1")], [("Qo'lda kiritdim", "demo:2")]],
+                             topic=agent.topic(acc, "lid"), preview=sample))
     ok += bool(await tg.send(tgfmt.gap_message(acc, conv, "Kitobning muqovasi qattiqmi?", None, 0, 1, iso()), env.telegram_chat_id,
                              buttons=demo("❌ Kerak emas", "⏰ Keyinroq"), topic=agent.topic(acc, "savol")))
     ok += bool(await tg.send(tgfmt.handoff_message(acc, conv, "Mijoz shikoyat qildi", "Boshqa nashr kelibdi"), env.telegram_chat_id,
@@ -1345,7 +1347,33 @@ async def dialog(conv_id: str, request: Request, _: str = Depends(admin), q: str
     account = db.get_account(conv["account_id"])
     return render(request, "inbox.html", cur=account, conv=conv, q=q, filtr=filtr, xato=xato,
                   convs=db.list_convs(conv["account_id"], q=q, filtr=filtr), items=view.thread(db.history(conv_id, 200), db.media_by_message(conv_id)),
-                  active=agent.ai_active(conv), can_write=agent.dm_window_open(conv_id))
+                  active=agent.ai_active(conv), can_write=agent.dm_window_open(conv_id), **_cpa_panel(account, conv))
+
+
+def _cpa_panel(account: dict, conv: dict) -> dict:
+    """Suhbatdagi «CPA saytga yuborish» qatori va oynasi. Lid (telefon) bo'lmasa — bo'sh."""
+    lead = db.last_lead(conv["id"])
+    if not lead or not lead["phone"]:
+        return {"lead": None}
+    note, unsure = agent.cpa_note(lead)
+    choices = [{**p, "ready": bool(market.api_key(p["site"].key))} for p in agent.cpa_choices(account, lead)]
+    return {"lead": lead, "cpa_note": note, "cpa_unsure": unsure, "cpa_choices": choices, "lead_name": agent.lead_name(lead, conv) or "",
+            "cpa_product": next((p for p in choices if p["id"] == lead["data"].get("product_id")), None)}
+
+
+@app.post("/dialog/{conv_id}/cpa")
+async def dialog_cpa(conv_id: str, _: str = Depends(admin), lid: int = Form(...), mahsulot: str = Form(""), ism: str = Form(""),
+                     telefon: str = Form(""), qayta: str = Form("")):
+    lead, url = db.get_lead(lid), f"/dialog/{quote(conv_id)}"
+    if not lead or lead["conv_id"] != conv_id:
+        raise HTTPException(404)
+    phone, product_id = extract_phone(telefon), _opt_int(mahsulot)
+    if not phone or not product_id or not ism.strip():
+        return back(url, xato="Telefon raqami noto'g'ri. Masalan: +998 90 123 45 67" if not phone else "Mahsulot va ismni kiriting")
+    r = await agent.send_to_cpa(lid, "Panel", product_id, " ".join(ism.split())[:100], phone, force=bool(qayta))
+    if r.status != "yuborildi":
+        return back(url, xato=f"Yuborilmadi: {r.message}")
+    return back(url, ok="CPA saytga yuborildi" + (f". Buyurtma raqami: {r.market_id}" if r.market_id else ""))
 
 
 @app.get("/media/{media_id}")

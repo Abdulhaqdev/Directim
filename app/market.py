@@ -10,6 +10,7 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Callable
+from urllib.parse import quote
 
 import httpx
 from bs4 import BeautifulSoup
@@ -46,6 +47,8 @@ SITES = {s.key: s for s in (Site("shox", "Shoxmarket", "shoxmarket.uz"), Site("z
 PICKED = tuple(s for s in SITES.values() if s.key != "shox")
 _LINK = re.compile(r"^(?:https?://)?(?:www\.)?(" + "|".join(re.escape(s.host) for s in SITES.values()) + r")/product/(\d{1,8})/?(?:[?#]\S*)?$", re.I)
 
+_STREAM = re.compile(r"^(?:https?://)?(?:www\.)?(" + "|".join(re.escape(s.host) for s in SITES.values()) + r")/link/([\w-]+)/?(?:[?#]\S*)?$", re.I)
+
 
 class SiteDown(Exception):
     """Sayt mahsulotlar ro'yxatini bermadi yoki chala berdi."""
@@ -68,6 +71,23 @@ def offer_id(product: dict | None) -> str | None:
     return found[1] if found else None
 
 
+def stream_key(value: str | None) -> str:
+    """Oqim havolasi yoki kaliti → kalit: shoxmarket.uz/link/38nGqrIx → 38nGqrIx. API faqat kalitni qabul qiladi."""
+    m = _STREAM.match((value or "").strip())
+    return m[2] if m else (value or "").strip()
+
+
+def stream_url(product: dict | None) -> str | None:
+    """Mahsulotning oqim havolasi. Saytga bog'lanmagan yoki oqimi yo'q bo'lsa — None."""
+    site, key = site_of(product), stream_key((product or {}).get("stream"))
+    return f"https://{site.host}/link/{quote(key, safe='')}" if site and key else None
+
+
+def order_site(order: dict) -> Site:
+    """Yuborilgan buyurtma qaysi saytniki: offer_id «27» — Shoxmarket, «went:27» — Went."""
+    return SITES.get(str(order.get("offer_id") or "").partition(":")[0], SITES["shox"])
+
+
 def problem(product: dict | None) -> str | None:
     """Nega bu mahsulotni CPA saytga yuborib bo'lmaydi (bo'lsa — None)."""
     if not product:
@@ -79,6 +99,8 @@ def problem(product: dict | None) -> str | None:
         return f"{name} tugagan deb belgilangan"
     if not (product.get("stream") or "").strip():
         return f"{name} uchun oqim kiritilmagan"
+    if (m := _STREAM.match(product["stream"].strip())) and m[1].lower() != site_of(product).host:
+        return f"{name} oqimi boshqa saytniki ({m[1]})"
     return None
 
 
@@ -197,7 +219,7 @@ class Market:
         return result
 
     async def _create(self, site: Site, product: dict, offer: str, name: str, phone: str, order_id: int) -> Sent:
-        body = {"api_key": self.api_key(site.key), "stream": product["stream"].strip(), "offer_id": offer, "name": name,
+        body = {"api_key": self.api_key(site.key), "stream": stream_key(product["stream"]), "offer_id": offer, "name": name,
                 "phone": phone, "lead_id": f"direct-{order_id}"}
         try:
             r = await self.http.post(f"{site.api}/create", data=body)
@@ -214,7 +236,8 @@ class Market:
             return Sent("xato", f"HTTP {r.status_code}") if 400 <= r.status_code < 500 else Sent("noaniq", f"tushunarsiz javob (HTTP {r.status_code})")
         message = str(data.get("message") or data.get("msg") or "")[:200]
         if data.get("ok") is True or data.get("success") is True:
-            return Sent("yuborildi", message, str(data.get("id") or ""))
+            inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+            return Sent("yuborildi", message, str(data.get("id") or inner.get("order_id") or ""))
         if r.status_code >= 500:
             return Sent("noaniq", message or f"HTTP {r.status_code}")
         return Sent("xato", message or f"HTTP {r.status_code}")

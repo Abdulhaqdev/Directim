@@ -86,7 +86,8 @@ class FakeTG:
     def ready(self, chat_id=None):
         return True
 
-    async def send(self, text, chat_id=None, reply_to=None, buttons=None, topic=None, thread=None):
+    async def send(self, text, chat_id=None, reply_to=None, buttons=None, topic=None, thread=None, preview=None):
+        self.previews = getattr(self, "previews", []) + [preview]
         self.sent.append((chat_id or self.default_chat_id, text, reply_to))
         self.topics_used.append(topic)
         self.threads_used.append(thread)
@@ -94,15 +95,17 @@ class FakeTG:
         self.buttons.append(buttons)
         return 1000 + len(self.sent)
 
-    async def edit(self, chat_id, message_id, text, buttons=None):
+    async def edit(self, chat_id, message_id, text, buttons=None, preview=None):
+        self.previews = getattr(self, "previews", []) + [preview]
         self.edits = getattr(self, "edits", [])
         self.edits.append((chat_id, message_id, text))
         self.edit_buttons = getattr(self, "edit_buttons", [])
         self.edit_buttons.append(buttons)
         return True
 
-    async def answer_callback(self, callback_id, text=""):
+    async def answer_callback(self, callback_id, text="", alert=False):
         self.toasts = getattr(self, "toasts", [])
+        self.alerts = getattr(self, "alerts", []) + [alert]
         self.toasts.append(text)
 
     def texts(self):

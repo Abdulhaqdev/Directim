@@ -237,4 +237,4 @@ def test_sample_lead_looks_like_the_real_one(two, monkeypatch):
     assert "5 ta namuna" in client.post("/telegram/namuna").text
     text, buttons = next(x for x in sent if "Telefon:" in x[0])
     assert "Ism: <code>Malika</code>\nTelefon: <code>+998901234567</code>\n\nHolat: Chatbot javob berdi" in text
-    assert buttons == [[("CPA saytga yubordim", "demo:1")]]
+    assert buttons == [[("Shoxmarket'ga yuborish", "demo:1")], [("Qo'lda kiritdim", "demo:2")]]
