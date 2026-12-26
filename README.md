@@ -35,7 +35,7 @@ AI javob beradi, narxni aytadi, raqam so'raydi ──► raqam olindi ──► 
 Har bir Instagram profil — alohida agent: o'z biznes matni (yetkazish, to'lov, uslub), sozlamalari va Telegram guruhi bor.
 
 ### Umumiy katalog
-Barcha mahsulotlar bitta katalogda turadi, **kategoriya** bilan. Profil nimani sotishini o'zingiz belgilaysiz (Profillar → profil → «Bu profil sotadigan mahsulotlar»). To'liq belgilangan kategoriyaga qo'shilgan yangi mahsulot ham o'zi sotuvga kiradi. Shu yerda mahsulotga profilning alohida Shoxmarket oqimi yoziladi. Masalan:
+Barcha mahsulotlar bitta katalogda turadi, **kategoriya** bilan. Profil nimani sotishini o'zingiz belgilaysiz (Profillar → profil → «Bu profil sotadigan mahsulotlar»). To'liq belgilangan kategoriyaga qo'shilgan yangi mahsulot ham o'zi sotuvga kiradi. Shu yerda mahsulotga profilning alohida CPA oqimi yoziladi. Masalan:
 
 | Profil | Kategoriyalar |
 |---|---|
@@ -63,6 +63,7 @@ Jadval ustunlari: `nomi, kategoriya, narx, narx_izoh, tavsif, variantlar, mavjud
 
    So'ng profil sahifasida kerakli kategoriyalarni belgilang. Masalan shoxmarket'dagi «Bolalar uchun» va «Sovg'alar» mahsulotlari bolalar profilida chiqishi uchun shu ikki kategoriyani to'liq belgilaysiz.
    Import qiluvchi istalgan saytda ishlaydi. Avval sahifadagi standart mahsulot ma'lumotini (JSON-LD), keyin meta teglarni va sahifa tuzilishini o'qiydi. Tuzilishi notanish saytda mahsulotni Claude sahifa matnidan o'qib ajratib oladi.
+5. **ZiyoMarket va Went**: «Mahsulotlar» → «CPA saytlardan tanlab qo'shish». Ro'yxatdan sotadiganlaringizni belgilab, kategoriya berasiz. Narx va saytda bor-yo'qligi o'zi yangilanadi. Oqim kaliti «Oqimlar» sahifasida yoziladi, katalogdagi mahsulotni boshqa saytga ham shu yerda bog'laysiz.
 
 ### Xotira
 Agent bilmagan savol Telegram guruhning «Javobsiz savollar» topigiga keladi (profil topiclarida faqat lidlar turadi). Siz o'sha xabarga **Reply** qilib javob yozasiz. Shundan keyin:

@@ -27,8 +27,7 @@ class Server:
 @pytest.fixture
 def shox(setup):  # noqa: F811
     db, server = setup["db"], Server()
-    market = Market(db, api_key=lambda: "kalit", endpoint="https://api.shoxmarket.uz/create",
-                      http=httpx.AsyncClient(transport=httpx.MockTransport(server)))
+    market = Market(db, api_key=lambda key: "kalit", http=httpx.AsyncClient(transport=httpx.MockTransport(server)))
     db.set_offer(setup["saodat"], "27")
     db.update_product(setup["saodat"], stream="oqim-saodat")
     quron = db.upsert_product(name="Tajvidli Qur'on", category="Kitoblar", price=95000, source_url=SHOP + "18",
@@ -163,7 +162,7 @@ def test_panel_streams_page_saves_numbers_and_streams(two):  # noqa: F811
 def test_panel_never_shows_market_key(two):  # noqa: F811
     main, client, _ = two
     client.post("/ulanishlar", data={"shox_api_key": "juda-maxfiy-kalit-12345"})
-    assert main.market.enabled and "juda-maxfiy-kalit-12345" not in client.get("/ulanishlar").text
+    assert main.market.api_key("shox") and "juda-maxfiy-kalit-12345" not in client.get("/ulanishlar").text
     main.env.shox_api_key = ""
     main.db.kv_set("cfg:shox_api_key", "")
 

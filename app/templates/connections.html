@@ -2,7 +2,7 @@
 {% block title %}Ulanishlar{% endblock %}
 {% block body %}
 <header class="page-head"><div><h1>Ulanishlar</h1><p>Kalitlar shu yerda kiritiladi, fayl tahrirlash shart emas. Maxfiy maydonni bo'sh qoldirsangiz, eskisi saqlanib qoladi.</p></div></header>
-<nav class="jump" aria-label="Sahifa bo'limlari"><a href="#claude">Claude</a><a href="#telegram">Telegram</a><a href="#instagram">Instagram</a><a href="#shoxmarket">Shoxmarket</a></nav>
+<nav class="jump" aria-label="Sahifa bo'limlari"><a href="#claude">Claude</a><a href="#telegram">Telegram</a><a href="#instagram">Instagram</a><a href="#cpa">CPA saytlar</a></nav>
 
 <section class="card" id="claude" aria-labelledby="claude-h">
   <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('brain') }}</span><div><h2 id="claude-h">Claude (AI)</h2><p class="sub">Agent mijozlarga shu orqali javob yozadi.</p></div></div>
@@ -102,13 +102,13 @@
   </div>
 </section>
 
-<section class="card" id="shoxmarket" aria-labelledby="sh-h">
-  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('bag') }}</span><div><h2 id="sh-h">Shoxmarket</h2><p class="sub">Lidni avtomatik yuborish uchun. Hozir ishlatilmaydi: kontaktni CPA saytga admin o'zi kiritadi.</p></div></div>
-  {% if env.shox_api_key %}<span class="badge ok"><span class="dot ok"></span>kalit kiritilgan</span>{% else %}<span class="badge warn">kalit kerak</span>{% endif %}</div>
-  <form method="post" action="/ulanishlar" class="row nowrap">
-    <input type="password" name="shox_api_key" aria-label="Shoxmarket API kaliti" placeholder="{{ mask(env.shox_api_key) or 'admin.shoxmarket.uz profilidagi API kalit' }}" autocomplete="off">
-    <button class="btn">Saqlash</button>
-  </form>
-  <a class="btn sm ghost" href="/oqimlar" style="margin-top:12px">Mahsulot oqimlarini kiritish</a>
+<section class="card" id="cpa" aria-labelledby="cpa-h">
+  <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('bag') }}</span><div><h2 id="cpa-h">CPA saytlar</h2><p class="sub">Mahsulotlar kalitsiz ham ulanadi. Kalit faqat lidni avtomatik yuborish uchun, u hozir ishlatilmaydi: kontaktni CPA saytga admin o'zi kiritadi.</p></div></div></div>
+  <div class="stack" style="gap:14px">{% for s in cpa_sites %}{% set key = cpa_key(s.key) %}
+    <form method="post" action="/ulanishlar">
+      <div class="row" style="margin-bottom:6px"><label class="strong" for="k-{{ s.key }}">{{ s.name }}</label>{% if key %}<span class="badge ok">kalit kiritilgan</span>{% endif %}</div>
+      <div class="row nowrap"><input id="k-{{ s.key }}" type="password" name="{{ s.key }}_api_key" placeholder="{{ mask(key) or 'admin.' ~ s.host ~ ' profilidagi API kalit' }}" autocomplete="off"><button class="btn ghost">Saqlash</button></div>
+    </form>{% endfor %}</div>
+  <a class="btn sm ghost" href="/oqimlar" style="margin-top:16px">Mahsulot oqimlarini kiritish</a>
 </section>
 {% endblock %}

@@ -101,13 +101,13 @@ CREATE TABLE IF NOT EXISTS account_products (  -- profilning alohida tanlagan ma
     stream TEXT DEFAULT '',                  -- shu profilning oqimi; bo'sh — mahsulotning umumiy oqimi
     PRIMARY KEY(account_id, product_id)
 );
-CREATE TABLE IF NOT EXISTS market_orders (    -- Shoxmarket'ga yuborilgan lidlar (bitta lidda bir nechta mahsulot bo'lishi mumkin)
+CREATE TABLE IF NOT EXISTS market_orders (    -- CPA saytga yuborilgan lidlar (bitta lidda bir nechta mahsulot bo'lishi mumkin)
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     lead_id INTEGER,
     product_id INTEGER,
     product_name TEXT,
     phone TEXT,
-    offer_id TEXT,
+    offer_id TEXT,                            -- Shoxmarket: «27», boshqa saytlar: «went:27»
     stream TEXT,
     status TEXT,                              -- yuborilmoqda | yuborildi | xato | noaniq (javob kelmagan)
     market_id TEXT,                           -- Shoxmarket bergan buyurtma raqami
@@ -505,13 +505,13 @@ class DB:
         """Saytdan yo'qolgan mahsulot: «tugagan», saytga qaytsa o'zi yana sotuvga chiqadi."""
         self._exec("UPDATE products SET in_stock=0, updated_at=? WHERE id=?", (iso(), product_id))
 
-    def set_offer(self, product_id: int, number: str) -> None:
-        """Mahsulotni Shoxmarket raqamiga bog'laydi (narx va holat saytdan yangilanib turadi); bo'sh — bog'lanishni uzadi.
+    def set_offer(self, product_id: int, number: str, host: str = "shoxmarket.uz") -> None:
+        """Mahsulotni CPA saytdagi raqamiga bog'laydi (narx va holat saytdan yangilanib turadi); bo'sh — bog'lanishni uzadi.
         Shu raqam bilan saytdan yuklangan nusxa bo'lsa, u shu mahsulotga qo'shib yuboriladi."""
         if not number:
             self._exec("UPDATE products SET source_url=NULL, source='qolda' WHERE id=?", (product_id,))
             return
-        url = f"https://shoxmarket.uz/product/{int(number)}"
+        url = f"https://{host}/product/{int(number)}"
         copies = self._all("SELECT * FROM products WHERE source_url=? AND id<>?", (url, product_id))
         for copy in copies:
             if any(copy.get(k) for k in ("template", "keywords", "variants", "price_note")) or copy.get("post_ids") not in (None, "", "[]"):
@@ -532,7 +532,7 @@ class DB:
                     self._exec("INSERT OR REPLACE INTO account_products(account_id, product_id, picked, stream) VALUES (?,?,?,?)",
                                (acc["id"], product_id, picked, stream))
             self.delete_product(copy["id"])
-        self._exec("UPDATE products SET source_url=?, source='sayt:shoxmarket.uz' WHERE id=?", (url, product_id))
+        self._exec("UPDATE products SET source_url=?, source=? WHERE id=?", (url, f"sayt:{host}", product_id))
 
     def delete_product(self, product_id: int) -> None:
         # Xotira yo'qolmasin: mahsulotga bog'langan javoblar umumiy javobga aylanadi
@@ -972,7 +972,7 @@ class DB:
     def ai_unpriced(self) -> list[str]:
         return [r["model"] for r in self._all("SELECT DISTINCT model FROM ai_usage WHERE unpriced>0 ORDER BY model")]
 
-    # --- Shoxmarket'ga yuborilgan lidlar ---
+    # --- CPA saytlarga yuborilgan lidlar ---
     def reserve_market_order(self, lead: dict, product: dict, phone: str, offer: str, who: str, days: int,
                              force: bool = False) -> tuple[int | None, dict | None]:
         """(yangi yozuv id, None) yoki (None, avvalgi yuborish). force — javobi kelmagan yuborishni qaytarishga ruxsat."""

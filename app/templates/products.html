@@ -39,6 +39,8 @@
 
 <section class="card" id="import" aria-labelledby="imp-h">
   <div class="card-head"><div class="ct"><span class="ic-tile">{{ icon('globe') }}</span><div><h2 id="imp-h">Saytdan import</h2><p class="sub">Sayt manzilini bering: nomi, narxi, chegirmasi, rasmi va tavsifi olinadi. Har {{ site_sync_hours if site_sync_hours > 1 }} soatda narx va holat o'zi yangilanadi.</p></div></div></div>
+  <div class="item-box" style="margin-bottom:14px;flex-wrap:wrap"><div style="flex:1 1 220px;min-width:0"><div class="strong">CPA saytlardan tanlab qo'shish</div><div class="small muted">Ro'yxatdan faqat sotadiganlaringizni belgilaysiz.</div></div>
+    <div class="row nowrap">{% for s in cpa_sites %}<a class="btn sm ghost" href="/mahsulotlar/cpa/{{ s.key }}">{{ s.name }}</a>{% endfor %}</div></div>
   {% if sites %}<div class="stack" style="margin-bottom:18px;gap:8px">{% for s in sites %}
     <div class="item-box">
       <div style="min-width:0"><a class="strong" href="{{ s.url }}" target="_blank" rel="noopener">{{ s.url.replace('https://','') }}</a>

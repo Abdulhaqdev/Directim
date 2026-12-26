@@ -30,7 +30,7 @@ from . import instagram as iglib
 from .instagram import Instagram, verify_signature
 from .jobs import Job, run_job
 from .logic import Agent
-from .market import Market, offer_id, problem
+from .market import PICKED, SITES, Market, SiteDown, offer_id, parse_link, problem, site_of
 from .spend import Spend
 from .settings import CONFIG_DIR, ROOT, default_settings_yaml, env, validate_yaml_dict
 from . import telegram as tgfmt
@@ -46,7 +46,7 @@ db = DB(env.db_path)
 
 # Paneldagi «Ulanishlar» sahifasida kiritilgan kalitlar .env'dagidan ustun turadi
 RUNTIME_KEYS = ("anthropic_api_key", "telegram_bot_token", "telegram_chat_id", "telegram_admin_ids", "ig_app_id",
-                "ig_app_secret", "ig_config_id", "ig_verify_token", "public_url", "telegram_webhook_secret", "shox_api_key")
+                "ig_app_secret", "ig_config_id", "ig_verify_token", "public_url", "telegram_webhook_secret", "shox_api_key", "ziyo_api_key", "went_api_key")
 for _key in RUNTIME_KEYS:
     if db.kv_get(f"cfg:{_key}"):
         setattr(env, _key, db.kv_get(f"cfg:{_key}"))
@@ -114,7 +114,7 @@ bootstrap()
 agent = Agent(db, tg, ai, make_ig, env.reply_debounce_seconds)
 agent.media_dir = Path(env.db_path).resolve().parent / "media"
 agent.spend = spend
-market = Market(db, lambda: env.shox_api_key, env.shox_endpoint)
+market = Market(db, lambda key: getattr(env, f"{key}_api_key"))
 control = ControlAgent(db, agent, tg, telegram_chat=lambda: env.telegram_chat_id)
 
 
@@ -178,6 +178,7 @@ JOBS = [
     Job("tokenlar", 24 * HOUR, _refresh_tokens),
     Job("katalog", max(env.catalog_sync_minutes, 5) * MINUTE, _sync_catalog),
     Job("saytlar", max(env.site_sync_hours, 1) * HOUR, _sync_sites, delay=30 * MINUTE),
+    Job("CPA narxlari", max(env.site_sync_hours, 1) * HOUR, market.refresh, delay=20 * MINUTE),
     Job("javobsiz dialoglar", MINUTE, agent.retry_replies, delay=10),
     Job("javobsiz kommentlar", MINUTE, agent.retry_comments, delay=10),
     Job("yuklanmagan rasmlar", MINUTE, agent.retry_media, delay=15),
@@ -508,7 +509,7 @@ async def connections(request: Request, _: str = Depends(admin), xato: str = "",
                   topics=tgfmt.TOPICS, topic_names={f"p{a['id']}": tgfmt.profile_topic(a) for a in db.list_accounts()},
                   topics_ready=bool(env.telegram_chat_id) and all(k in tg.topics() for k in agent.topic_plan(env.telegram_chat_id)),
                   tg_rows=_tg_rows(),
-                  topics_problem=tg.topic_problems.get(tg.resolve()), savol_topigi=tg.topic_link("savol"),
+                  topics_problem=tg.topic_problems.get(tg.resolve()), savol_topigi=tg.topic_link("savol"), cpa_sites=SITES.values(), cpa_key=market.api_key,
                   tg_chats=json.loads(db.kv_get("tg_chats", "{}") or "{}"),
                   webhook_url=f"{env.public_url}/webhook" if env.public_url else "",
                   callback_url=f"{env.public_url}/instagram/callback" if env.public_url else "")
@@ -522,7 +523,7 @@ async def connections_save(request: Request, _: str = Depends(admin)):
         if key not in form:
             continue
         value = str(form.get(key) or "").strip()
-        if not value and key in ("anthropic_api_key", "telegram_bot_token", "ig_app_secret", "shox_api_key"):
+        if not value and key in ("anthropic_api_key", "telegram_bot_token", "ig_app_secret", "shox_api_key", "ziyo_api_key", "went_api_key"):
             continue  # maxfiy maydon bo'sh qoldirilsa — eskisi saqlanadi
         if key == "public_url":
             value = value.rstrip("/")
@@ -799,7 +800,7 @@ async def profile_page(acc_id: int, request: Request, _: str = Depends(admin), x
     history = json.loads(db.kv_get(f"tarix:{acc_id}", "") or "{}")
     return render(request, "profile.html", cur=acc, acc=acc, history=history, masked=(token[:6] + "…" + token[-4:]) if len(token) > 12 else "", simple=simple, groups=list(groups.items()),
                   product_groups=[(c, items, sum(p["sold"] for p in items)) for c, items in groups_of.items()],
-                  sold=len(sold), total=sum(map(len, groups_of.values())), has_key=market.enabled, xato=xato, ok=ok,
+                  sold=len(sold), total=sum(map(len, groups_of.values())), xato=xato, ok=ok,
                   posts=agent.profiles[acc_id].posts if acc_id in agent.profiles else [])
 
 
@@ -828,7 +829,7 @@ async def profile_save(acc_id: int, name: str = Form(...), ig_username: str = Fo
 
 @app.post("/profil/{acc_id}/mahsulotlar")
 async def profile_products(acc_id: int, request: Request, _: str = Depends(admin)):
-    """Profil sotadigan mahsulotlar va shu profilning Shoxmarket oqimlari."""
+    """Profil sotadigan mahsulotlar va shu profilning CPA oqimlari."""
     if not db.get_account(acc_id):
         raise HTTPException(404)
     form = await request.form(max_fields=20_000)  # har mahsulotga 3 tagacha maydon, odatdagi chegara 1000
@@ -1081,7 +1082,7 @@ async def products(request: Request, _: str = Depends(admin), kategoriya: str = 
     cat_counts = sorted(Counter(p_["category"] for p_ in everything).items(), key=lambda x: -x[1])
     return render(request, "products.html", products=items, total=len(everything), categories=db.product_categories(),
                   cat_counts=cat_counts, kategoriya=kategoriya, q=q,
-                  catalog_url=db.kv_get("catalog_url", env.catalog_csv_url), xato=xato, ok=ok, sites=_sites(),
+                  catalog_url=db.kv_get("catalog_url", env.catalog_csv_url), xato=xato, ok=ok, sites=_sites(), cpa_sites=PICKED,
                   import_status=json.loads(db.kv_get("import_status", "{}") or "{}"), site_sync_hours=env.site_sync_hours)
 
 
@@ -1141,14 +1142,14 @@ async def products_sheets(url: str = Form(""), _: str = Depends(admin)):
     return back("/mahsulotlar", ok=f"Google Sheets ulandi: {count} ta mahsulot. Har {env.catalog_sync_minutes} daqiqada yangilanadi.")
 
 
-# --- Shoxmarket oqimlari: qaysi mahsulot qaysi oqimga ketadi ---
+# --- CPA oqimlari: qaysi mahsulot qaysi oqimga ketadi ---
 @app.get("/oqimlar")
 async def streams_page(request: Request, _: str = Depends(admin), xato: str = "", ok: str = ""):
     own = {a["name"]: db.account_products(a["id"]) for a in db.list_accounts()}
-    rows = [{**p, "offer": offer_id(p), "problem": problem(p), "own": [name for name, mine in own.items() if mine.get(p["id"], {}).get("stream")]}
+    rows = [{**p, "offer": offer_id(p), "site": site_of(p) or SITES["shox"], "problem": problem(p), "own": [name for name, mine in own.items() if mine.get(p["id"], {}).get("stream")]}
             for p in db.list_products()]
     rows.sort(key=lambda p: (p["offer"] is None, p["category"] or "", p["name"] or ""))
-    return render(request, "streams.html", rows=rows, ready=sum(p["problem"] is None for p in rows), has_key=market.enabled, xato=xato, ok=ok)
+    return render(request, "streams.html", rows=rows, ready=sum(p["problem"] is None for p in rows), cpa_sites=SITES.values(), xato=xato, ok=ok)
 
 
 @app.post("/oqimlar")
@@ -1161,16 +1162,19 @@ async def streams_save(request: Request, _: str = Depends(admin)):
         if p is None:
             continue  # shu saqlashda boshqa mahsulotga qo'shib yuborilgan nusxa
         stream, number = str(form[f"oqim_{p['id']}"]).strip(), str(form.get(f"raqam_{p['id']}", "")).strip()
+        site = SITES.get(str(form.get(f"sayt_{p['id']}")), site_of(p) or SITES["shox"])
+        if link := parse_link(number):  # raqam o'rniga havola qo'yilgan
+            site, number = link
         if number and not (number.isascii() and number.isdigit() and len(number) < 9):
-            errors.append(f"«{p['name']}»: raqam faqat sondan iborat bo'lishi kerak")
+            errors.append(f"«{p['name']}»: raqam faqat sondan iborat bo'lishi yoki mahsulot havolasi bo'lishi kerak")
             continue
         touched = False
         if stream != (p.get("stream") or ""):
             db.update_product(p["id"], stream=stream)
             touched = True
-        if number != (offer_id(p) or "") and (number or offer_id(p)):
+        if (number or offer_id(p)) and (number, site) != (offer_id(p), site_of(p)):
             try:
-                db.set_offer(p["id"], number)
+                db.set_offer(p["id"], number, site.host)
                 touched = True
             except ValueError as e:
                 errors.append(f"«{p['name']}»: {e}")
@@ -1207,6 +1211,9 @@ async def products_site(url: str = Form(...), kategoriya: str = Form(""), soni: 
     url = url.strip()
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
+    picked = next((s for s in PICKED if urlparse(url).netloc.lower().removeprefix("www.") == s.host and not parse_link(url)), None)
+    if picked:  # yuzlab begona mahsulot birdan sotuvga chiqib ketmasin
+        return back(f"/mahsulotlar/cpa/{picked.key}", ok=f"{picked.name} mahsulotlarini shu yerdan tanlab qo'shing.")
     status = json.loads(db.kv_get("import_status", "{}") or "{}")
     if status.get("holat") == "ishlayapti":
         return back("/mahsulotlar", xato="Boshqa import hali tugamadi — biroz kuting.")
@@ -1215,6 +1222,42 @@ async def products_site(url: str = Form(...), kategoriya: str = Form(""), soni: 
         moslash = next((s.get("mapping", "") for s in _sites() if s["url"] == url), "")
     agent.spawn(_run_site_import(url, kategoriya.strip(), max_products, moslash.replace("\r\n", "\n").strip()))
     return back("/mahsulotlar", ok=f"{urlparse(url).netloc} dan import boshlandi. Bir-ikki daqiqadan keyin sahifani yangilang.")
+
+
+def _picked_site(key: str):
+    if site := next((s for s in PICKED if s.key == key), None):
+        return site
+    raise HTTPException(404)
+
+
+@app.get("/mahsulotlar/cpa/{key}")
+async def cpa_offers(key: str, request: Request, _: str = Depends(admin)):
+    """CPA saytdagi mahsulotlar: sotiladiganlari tanlab katalogga qo'shiladi."""
+    site, offers, down = _picked_site(key), [], ""
+    try:
+        offers = await market.offers(site)
+    except SiteDown as e:
+        down = str(e)
+    have = {offer_id(p): p["id"] for p in db.list_products() if site_of(p) is site}
+    return render(request, "cpa.html", site=site, offers=[{**o, "mine": have.get(str(o["id"]))} for o in offers], down=down,
+                  categories=db.product_categories())
+
+
+@app.post("/mahsulotlar/cpa/{key}")
+async def cpa_add(key: str, request: Request, _: str = Depends(admin)):
+    site, form = _picked_site(key), await request.form(max_fields=20_000)
+    page, category = f"/mahsulotlar/cpa/{key}", str(form.get("kategoriya") or "").strip()
+    numbers = {int(v) for v in form.getlist("tanlandi") if str(v).isdigit()}
+    if not numbers:
+        return back(page, xato="Avval mahsulotlarni belgilang.")
+    if not category:
+        return back(page, xato="Kategoriya yozilmagan: agent mahsulotni qaysi profil sotishini shundan biladi.")
+    try:
+        added = await market.add(site, numbers, category)
+    except SiteDown as e:
+        return back(page, xato=f"{e}. Birozdan keyin qayta urinib ko'ring.")
+    agent.reload()
+    return back(page, ok=f"{len(added)} ta mahsulot «{category}» kategoriyasiga qo'shildi. Endi Oqimlar sahifasida oqim kalitini yozing.")
 
 
 @app.post("/mahsulotlar/sayt/ochirish")

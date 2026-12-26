@@ -105,7 +105,7 @@
         {% if p.image_url %}<img class="thumb" src="{{ p.image_url }}" alt="" loading="lazy">{% else %}<span class="thumb none">{{ icon('box') }}</span>{% endif %}
         <span class="grow"><span class="strong">{{ p.name }}</span><span class="small muted num">{{ '{:,}'.format(p.price).replace(',', ' ') ~ " so'm" if p.price else 'narxi yo\'q' }}</span></span></label>
       <div class="pick-stream"><input type="text" name="oqim_{{ p.id }}" value="{{ p.own_stream }}" placeholder="{{ 'Umumiy: ' ~ p.stream if p.stream else 'Oqim kaliti' }}" aria-label="{{ p.name }}: shu profilning oqim kaliti" autocomplete="off" spellcheck="false">
-        {% if p.ready %}<span class="badge ok">tayyor</span>{% elif not p.in_stock %}<span class="badge warn">tugagan</span>{% elif not p.offer %}<a class="badge" href="/oqimlar" title="Shoxmarket raqamini kiritish">raqam kerak</a>{% else %}<span class="badge info">oqim kerak</span>{% endif %}</div>
+        {% if p.ready %}<span class="badge ok">tayyor</span>{% elif not p.in_stock %}<span class="badge warn">tugagan</span>{% elif not p.offer %}<a class="badge" href="/oqimlar" title="CPA saytdagi raqamini kiritish">raqam kerak</a>{% else %}<span class="badge info">oqim kerak</span>{% endif %}</div>
     </div>
     {% endfor %}
   </details>
@@ -113,7 +113,7 @@
   <p class="pick-none small muted" data-pick-none hidden>Bunday mahsulot topilmadi.</p>
   {% else %}{% call empty('box', "Hali mahsulot yo'q", "Avval katalogga mahsulot qo'shing.") %}<a class="btn sm" href="/mahsulotlar">{{ icon('plus') }}Mahsulotlar</a>{% endcall %}{% endif %}
 </section>
-{% if product_groups %}<p class="small muted">Oqim yozilsa, shu profilning lidi o'sha oqimga ketadi. Bo'sh qoldirilsa, <a class="strong" href="/oqimlar">Oqimlar</a> sahifasidagi umumiy oqim ishlaydi.{% if not has_key %} Yuborish uchun <a class="strong" href="/ulanishlar#shoxmarket">Shoxmarket API kaliti</a> ham kerak.{% endif %}</p>
+{% if product_groups %}<p class="small muted">Oqim yozilsa, shu profilning lidi o'sha oqimga ketadi. Bo'sh qoldirilsa, <a class="strong" href="/oqimlar">Oqimlar</a> sahifasidagi umumiy oqim ishlaydi.</p>
 <div class="form-actions stick"><button class="btn">Mahsulotlarni saqlash</button>{% if 'mahsulot sotadi' in ok %}<span class="small strong" role="status">{{ ok }}</span>{% endif %}</div>{% endif %}
 </form>
 {% if posts %}<section class="card flush" aria-labelledby="posts-h"><div class="card-head pad"><div><h2 id="posts-h">Instagram postlari <span class="muted num" style="font-weight:500">{{ posts|length }}</span></h2><p class="sub">Agent post matnlarini ham o'qiydi.</p></div></div>

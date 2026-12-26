@@ -1,0 +1,35 @@
+{% extends "base.html" %}{% from "_icons.html" import icon %}{% from "_ui.html" import empty %}
+{% macro som(n) %}{{ '{:,}'.format(n).replace(',', ' ') }}{% endmacro %}
+{% block title %}{{ site.name }} mahsulotlari{% endblock %}
+{% block body %}
+<a class="back" href="/mahsulotlar">{{ icon('arrow-left', 'sm') }}Mahsulotlar</a>
+<header class="page-head"><div><h1>{{ site.name }} mahsulotlari</h1><p>Sotadiganlaringizni belgilab, katalogga qo'shing. Narxi va saytda bor-yo'qligi keyin o'zi yangilanib turadi.</p></div>
+  <a class="btn ghost" href="/oqimlar">{{ icon('bag') }}Oqimlar</a></header>
+{% if down %}<div class="alert err" role="alert">{{ icon('alert') }}<div><b>{{ down }}.</b> Mahsulotlar ro'yxatini olib bo'lmadi, birozdan keyin sahifani yangilang. Katalogdagi mahsulotlar o'zgarmadi.</div></div>
+{% elif not offers %}{{ empty('box', "Saytda mahsulot yo'q", site.host ~ " hozir bo'sh ro'yxat qaytardi.") }}
+{% else %}
+<form method="post" action="/mahsulotlar/cpa/{{ site.key }}" data-guard data-picker>
+<section class="card flush" aria-label="{{ site.name }} mahsulotlari">
+  <div class="pick-tools">
+    <div class="searchbox">{{ icon('search') }}<input type="search" placeholder="Nomi bo'yicha qidirish" aria-label="Mahsulotlardan qidirish" data-pick-search autocomplete="off"></div>
+    <span class="small muted num"><span data-pick-count>0</span> ta belgilandi</span>
+  </div>
+  <div class="pick-cat">
+    {% for o in offers %}
+    <div class="pick-row offer-row" data-name="{{ o.name|lower }} {{ o.id }}">
+      {% if o.mine %}<div class="pick-check"><span class="pick-done" aria-hidden="true">{{ icon('check', 'sm') }}</span>{% else %}<label class="pick-check"><input type="checkbox" name="tanlandi" value="{{ o.id }}">{% endif %}
+        {% if o.image_url %}<img class="thumb" src="{{ o.image_url }}" alt="" loading="lazy">{% else %}<span class="thumb none">{{ icon('box') }}</span>{% endif %}
+        <span class="grow"><span class="strong">{{ o.name }}</span><span class="small muted num"><span class="nowrap">{{ som(o.price) }} so'm{{ ',' if o.commission }}</span>{% if o.commission %} <span class="nowrap">reklamachiga {{ som(o.commission) }}</span>{% endif %}</span></span>{% if o.mine %}</div>{% else %}</label>{% endif %}
+      <div class="offer-side small">{% if not o.stock %}<span class="badge warn" title="Sayt qoldiqni 0 deb ko'rsatyapti">qoldiq 0</span>{% endif %}{% if o.mine %}<a class="badge ok" href="/mahsulot/{{ o.mine }}">katalogda</a>{% endif %}<a class="muted" href="{{ o.url }}" target="_blank" rel="noopener" aria-label="{{ o.name }}: saytda ochish">Saytda{{ icon('external', 'sm') }}</a></div>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="pick-none small muted" data-pick-none hidden>Bunday mahsulot topilmadi.</p>
+</section>
+<div class="form-actions stick offer-save">
+  <label for="o-cat" class="strong">Kategoriya</label><input id="o-cat" type="text" name="kategoriya" list="o-cats" required autocomplete="off" placeholder="Masalan: Bolalar">
+  <datalist id="o-cats">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</datalist><button class="btn">Katalogga qo'shish</button></div>
+<p class="small muted">Shu kategoriyani to'liq sotadigan profillar yangi mahsulotni darhol taklif qila boshlaydi. Kimga tegishlisini profil sahifasida o'zgartirasiz.</p>
+</form>
+{% endif %}
+{% endblock %}

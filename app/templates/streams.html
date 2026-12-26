@@ -1,23 +1,24 @@
 {% extends "base.html" %}{% from "_icons.html" import icon %}{% from "_ui.html" import empty %}
-{% block title %}Shoxmarket oqimlari{% endblock %}
+{% block title %}CPA oqimlari{% endblock %}
 {% block body %}
 <a class="back" href="/mahsulotlar">{{ icon('arrow-left', 'sm') }}Mahsulotlar</a>
-<header class="page-head"><div><h1>Shoxmarket oqimlari</h1><p class="num">{{ ready }} ta mahsulot yuborishga tayyor. Bu oqimlar hamma profil uchun umumiy. Profil sahifasida mahsulotga alohida oqim yozilsa, o'sha profilning lidi unga ketadi.</p></div></header>
-{% if not has_key %}<div class="alert info">{{ icon('info') }}<div>Lid Shoxmarket'ga avtomatik ketmaydi: kontaktni CPA saytga admin o'zi kiritadi. Raqam kiritilgan mahsulotning havolasi Telegram'dagi lid xabarida chiqadi.</div></div>{% endif %}
+<header class="page-head"><div><h1>CPA oqimlari</h1><p class="num">{{ ready }} ta mahsulot yuborishga tayyor. Bu oqimlar hamma profil uchun umumiy. Profil sahifasida mahsulotga alohida oqim yozilsa, o'sha profilning lidi unga ketadi.</p></div></header>
+<div class="alert info">{{ icon('info') }}<div>Lid CPA saytga avtomatik ketmaydi: kontaktni admin o'zi kiritadi. Raqam kiritilgan mahsulotning havolasi Telegram'dagi lid xabarida chiqadi.</div></div>
 {% if rows %}
 <form method="post" action="/oqimlar" data-guard>
 <section class="card flush" aria-label="Mahsulotlar va oqimlar">
-  <div class="streams-head small muted" aria-hidden="true"><span>Mahsulot</span><span>Raqami</span><span>Oqim kaliti</span><span>Holat</span></div>
+  <div class="streams-head small muted" aria-hidden="true"><span>Mahsulot</span><span>Sayt</span><span>Raqami</span><span>Oqim kaliti</span><span>Holat</span></div>
   {% for p in rows %}
   <div class="stream-row">
     <div class="s-name"><a class="strong" href="/mahsulot/{{ p.id }}">{{ p.name }}</a><div class="small muted num">{{ p.category }}{% if p.price %}, {{ '{:,}'.format(p.price).replace(',', ' ') }} so'm{% endif %}</div>{% if p.own %}<div class="small muted">Alohida oqim: {{ p.own|join(', ') }}</div>{% endif %}</div>
-    <input type="text" inputmode="numeric" name="raqam_{{ p.id }}" value="{{ p.offer or '' }}" placeholder="Raqami" aria-label="{{ p.name }}: Shoxmarket raqami" autocomplete="off">
+    <select name="sayt_{{ p.id }}" aria-label="{{ p.name }}: CPA sayt">{% for s in cpa_sites %}<option value="{{ s.key }}" {{ 'selected' if s.key == p.site.key }}>{{ s.name }}</option>{% endfor %}</select>
+    <input type="text" name="raqam_{{ p.id }}" value="{{ p.offer or '' }}" placeholder="Raqami" aria-label="{{ p.name }}: saytdagi raqami yoki havolasi" autocomplete="off">
     <input type="text" name="oqim_{{ p.id }}" value="{{ p.stream or '' }}" placeholder="Oqim kaliti" aria-label="{{ p.name }}: oqim kaliti" autocomplete="off" spellcheck="false">
     <div class="s-state">{% if not p.problem %}<span class="badge ok">tayyor</span>{% elif not p.offer %}<span class="badge">bog'lanmagan</span>{% elif not p.in_stock %}<span class="badge warn">tugagan</span>{% else %}<span class="badge info">oqim kerak</span>{% endif %}</div>
   </div>
   {% endfor %}
 </section>
-<p class="small muted">Raqam mahsulot manzilining oxirida turadi: shoxmarket.uz/product/<b>15</b>. Raqam kiritilsa, narx va holat saytdan yangilanib turadi.</p>
+<p class="small muted">Raqam mahsulot manzilining oxirida turadi: shoxmarket.uz/product/<b>15</b>. Raqam o'rniga havolani to'liq qo'ysangiz ham bo'ladi, sayti o'zi aniqlanadi. Raqam kiritilsa, narx va holat saytdan yangilanib turadi.</p>
 <div class="form-actions stick"><button class="btn">Saqlash</button></div>
 </form>
 {% else %}{{ empty('box', "Hali mahsulot yo'q", "Avval Mahsulotlar sahifasida shoxmarket.uz dan import qiling.") }}{% endif %}

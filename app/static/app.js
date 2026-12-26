@@ -225,9 +225,10 @@
   }
   function recount() {
     picker.querySelectorAll(".pick-cat").forEach(function (cat) {
-      cat.querySelector("[data-pick-n]").textContent = mark(cat.querySelector("[data-pick-all]"), boxes(cat));
+      var n = cat.querySelector("[data-pick-n]");  // CPA sayt ro'yxatida «hammasi» tugmasi yo'q
+      if (n) n.textContent = mark(cat.querySelector("[data-pick-all]"), boxes(cat));
     });
-    picker.querySelector("[data-pick-count]").textContent = mark(picker.querySelector("[data-pick-master]"), boxes(picker));
+    picker.querySelector("[data-pick-count]").textContent = mark(picker.querySelector("[data-pick-master]") || {}, boxes(picker));
   }
   if (pickSearch) {
     recount();
